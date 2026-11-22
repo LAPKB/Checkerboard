@@ -3040,7 +3040,7 @@ dependencies = [
 [[package]]
 name = "lapkb-desktop-session"
 version = "0.1.0"
-source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=3488140627b6837a3cfec59de35bedcbedecfa55#3488140627b6837a3cfec59de35bedcbedecfa55"
+source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=3e784892c74c8b62137615e94fc00e315b69ae64#3e784892c74c8b62137615e94fc00e315b69ae64"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -5751,7 +5751,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-lapkb-access"
 version = "0.1.0"
-source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=3488140627b6837a3cfec59de35bedcbedecfa55#3488140627b6837a3cfec59de35bedcbedecfa55"
+source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=3e784892c74c8b62137615e94fc00e315b69ae64#3e784892c74c8b62137615e94fc00e315b69ae64"
 dependencies = [
  "dirs-next",
  "lapkb-desktop-session",
