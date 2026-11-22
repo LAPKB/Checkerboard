@@ -46,8 +46,8 @@ rust_xlsxwriter = "0.96"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-lapkb-desktop-session = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "08d317b548018aface7fcdf6fb1ac1436f23d72d", features = ["runtime", "bundled-broker"] }
-tauri-plugin-lapkb-access = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "08d317b548018aface7fcdf6fb1ac1436f23d72d" }
+lapkb-desktop-session = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "968d9cc3a013dc308476ebabac8a734b68dd65bc", features = ["runtime", "bundled-broker"] }
+tauri-plugin-lapkb-access = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "968d9cc3a013dc308476ebabac8a734b68dd65bc" }
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance = "2"
