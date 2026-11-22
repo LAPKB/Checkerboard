@@ -3024,7 +3024,7 @@ dependencies = [
 [[package]]
 name = "lapkb-authorization-protocol"
 version = "0.2.17"
-source = "git+ssh://git@github.com/LAPKB/desktop-authorization.git?rev=60f64614a366df2323d52dc617da0af600653661#60f64614a366df2323d52dc617da0af600653661"
+source = "git+ssh://git@github.com/LAPKB/desktop-authorization.git?rev=0928399a519a0f696434a30effd6c31554aacde0#0928399a519a0f696434a30effd6c31554aacde0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -3040,16 +3040,18 @@ dependencies = [
 [[package]]
 name = "lapkb-desktop-session"
 version = "0.1.0"
-source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=3c62cd80d9cc0d07e7c66538f62e43d73ca947a5#3c62cd80d9cc0d07e7c66538f62e43d73ca947a5"
+source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=2c5e45e825b2649b7d0b60293926e05abe5460ef#2c5e45e825b2649b7d0b60293926e05abe5460ef"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "core-foundation",
+ "dirs",
  "ed25519-dalek",
  "futures-util",
  "keyring",
  "lapkb-authorization-protocol",
  "libc",
+ "open",
  "rand_core 0.6.4",
  "reqwest",
  "security-framework-sys",
@@ -5749,7 +5751,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-lapkb-access"
 version = "0.1.0"
-source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=3c62cd80d9cc0d07e7c66538f62e43d73ca947a5#3c62cd80d9cc0d07e7c66538f62e43d73ca947a5"
+source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=2c5e45e825b2649b7d0b60293926e05abe5460ef#2c5e45e825b2649b7d0b60293926e05abe5460ef"
 dependencies = [
  "dirs-next",
  "lapkb-desktop-session",

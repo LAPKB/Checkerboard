@@ -213,7 +213,9 @@ builder_creation_started=1
 artifact_may_be_root=1
 package_arguments=()
 if [[ "$kind" == windows ]]; then
-  package_arguments=(--build-arg "PACKAGE_SOURCE_SHA=$(git rev-parse HEAD)"
+  broker_profile=public-staging
+  package_arguments=(--build-context "signed-broker=${LAPKB_BROKER_PACKAGE_DIR:?Set signed broker package directory}/$broker_profile/$target" --build-arg "BROKER_PROFILE=$broker_profile" --build-arg "LAPKB_BROKER_PUBLIC_KEY=${LAPKB_BROKER_PUBLIC_KEY:?Set broker verification key}"
+    --build-arg "PACKAGE_SOURCE_SHA=$(git rev-parse HEAD)"
     --build-arg "PACKAGE_RUN_ID=$GITHUB_RUN_ID" --build-arg "PACKAGE_RUN_ATTEMPT=$GITHUB_RUN_ATTEMPT")
 fi
 "${docker_argv[@]}" buildx build \

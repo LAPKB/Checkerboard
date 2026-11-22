@@ -46,8 +46,8 @@ rust_xlsxwriter = "0.96"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-lapkb-desktop-session = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "3c62cd80d9cc0d07e7c66538f62e43d73ca947a5", features = ["runtime"] }
-tauri-plugin-lapkb-access = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "3c62cd80d9cc0d07e7c66538f62e43d73ca947a5" }
+lapkb-desktop-session = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "2c5e45e825b2649b7d0b60293926e05abe5460ef", features = ["runtime", "bundled-broker"] }
+tauri-plugin-lapkb-access = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "2c5e45e825b2649b7d0b60293926e05abe5460ef" }
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance = "2"
@@ -59,7 +59,7 @@ windows-sys = { version = "=0.61.2", features = [
 
 [dev-dependencies]
 ed25519-dalek = "2.1.1"
-lapkb-authorization-protocol = { git = "ssh://git@github.com/LAPKB/desktop-authorization.git", rev = "60f64614a366df2323d52dc617da0af600653661" }
+lapkb-authorization-protocol = { git = "ssh://git@github.com/LAPKB/desktop-authorization.git", rev = "0928399a519a0f696434a30effd6c31554aacde0" }
 tauri = { version = "2", features = ["test"] }
 
 [patch.crates-io]

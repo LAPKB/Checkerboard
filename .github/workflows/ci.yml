@@ -18,6 +18,8 @@ permissions:
   contents: read
 
 env:
+  LAPKB_BROKER_PACKAGE_DIR: ${{ vars.LAPKB_BROKER_PACKAGE_DIR }}
+  LAPKB_BROKER_PUBLIC_KEY: ${{ vars.LAPKB_BROKER_PUBLIC_KEY }}
   LAPKB_STAGING_PROFILE: public-staging
   CHECKMATE_SOURCE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.source_sha || github.sha }}
   CHECKMATE_REQUESTED_SOURCE_SHA: ${{ inputs.source_sha }}
