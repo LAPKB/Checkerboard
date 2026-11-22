@@ -246,9 +246,6 @@ export function AuthGate({
                     : "Checking shared LAPKB access…")}
               </p>
               {createElement("lapkb-standalone-access", { product: "checkerboard" })}
-              <p className="help-text">
-                Sign in or activate offline here, or continue in Launcher.
-              </p>
               {authView?.seat && (
                 <SeatPanel
                   seat={authView.seat}
@@ -306,7 +303,7 @@ function SeatPanel({
   if (seat.state === "locked") {
     return (
       <p className="seat-status" role="status">
-        Access is locked. Sign in or activate offline.
+        This computer does not currently have access to Checkmate.
       </p>
     );
   }
