@@ -1,6 +1,6 @@
 [package]
 name = "checkmate-desktop"
-version = "0.8.8"
+version = "0.8.9"
 description = "Desktop interface for drug-interaction analysis and regimen ranking"
 authors = ["Michael Neely"]
 edition = "2024"
@@ -46,8 +46,8 @@ rust_xlsxwriter = "0.96"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-lapkb-desktop-session = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "968d9cc3a013dc308476ebabac8a734b68dd65bc", features = ["runtime", "bundled-broker"] }
-tauri-plugin-lapkb-access = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "968d9cc3a013dc308476ebabac8a734b68dd65bc" }
+lapkb-desktop-session = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "3488140627b6837a3cfec59de35bedcbedecfa55", features = ["runtime", "bundled-broker"] }
+tauri-plugin-lapkb-access = { git = "ssh://git@github.com/LAPKB/Launcher.git", rev = "3488140627b6837a3cfec59de35bedcbedecfa55" }
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance = "2"
