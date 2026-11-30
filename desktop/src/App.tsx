@@ -1158,8 +1158,8 @@ function ProtectedWorkspace() {
           <button className="instructions-button" disabled={busy} onClick={saveProjectSnapshot}>Save</button>
           <button className="instructions-button" disabled={busy} onClick={loadProjectSnapshot}>Load</button>
           <button className="instructions-button" onClick={() => setShowInstructions(true)}>Instructions</button>
-          {createElement("lapkb-standalone-access", { product: "checkerboard", licensed: "" })}
           <button className="quit-button" onClick={quitApplication}>Quit</button>
+          {createElement("lapkb-standalone-access", { product: "checkerboard", licensed: "" })}
         </div>
       </header>
 
