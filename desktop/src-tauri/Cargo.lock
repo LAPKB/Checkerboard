@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "checkmate-desktop"
-version = "0.8.12"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "calamine",
