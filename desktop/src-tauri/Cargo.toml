@@ -1,6 +1,6 @@
 [package]
 name = "checkmate-desktop"
-version = "2.0.0"
+version = "2.0.1"
 description = "Desktop interface for drug-interaction analysis and regimen ranking"
 authors = ["Michael Neely"]
 edition = "2024"
