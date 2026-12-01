@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "checkmate-desktop"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "anyhow",
  "calamine",
@@ -3052,7 +3052,7 @@ dependencies = [
 [[package]]
 name = "lapkb-desktop-session"
 version = "0.1.0"
-source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=ea36c506b17fe26d648e398a3ef4bbc18a55066c#ea36c506b17fe26d648e398a3ef4bbc18a55066c"
+source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=adbf276f032618a0805aa3e38b73e6ae161ff86e#adbf276f032618a0805aa3e38b73e6ae161ff86e"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -5784,7 +5784,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-lapkb-access"
 version = "0.1.0"
-source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=ea36c506b17fe26d648e398a3ef4bbc18a55066c#ea36c506b17fe26d648e398a3ef4bbc18a55066c"
+source = "git+ssh://git@github.com/LAPKB/Launcher.git?rev=adbf276f032618a0805aa3e38b73e6ae161ff86e#adbf276f032618a0805aa3e38b73e6ae161ff86e"
 dependencies = [
  "dirs-next",
  "lapkb-desktop-session",
