@@ -1,4 +1,5 @@
 .git
+.windows-broker
 .pi
 .worktrees
 **/node_modules
