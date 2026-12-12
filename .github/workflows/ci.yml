@@ -4,11 +4,11 @@ on:
   pull_request:
     branches: [main, fix/mac-shared-access]
   push:
-    branches: [launcher-checkmate-support]
+    branches: [launcher-checkmate-support, release/desktop-2.0.0]
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Full commit SHA reachable from launcher-checkmate-support
+        description: Full release commit SHA or an integration branch commit
         required: true
         type: string
       windows_x64_only:
@@ -332,7 +332,9 @@ jobs:
     name: ${{ matrix.target }} build candidate
     if: >-
       github.repository == 'LAPKB/Checkerboard'
-      && github.ref == 'refs/heads/launcher-checkmate-support'
+      && !github.event.deleted
+      && (github.ref == 'refs/heads/launcher-checkmate-support'
+          || (github.ref == 'refs/heads/release/desktop-2.0.0' && (github.event_name == 'push' || inputs.windows_x64_only)))
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on:
       group: ${{ matrix.runner_group }}
@@ -343,7 +345,7 @@ jobs:
       max-parallel: 2
       matrix:
         include: >-
-          ${{ fromJSON(inputs.windows_x64_only &&
+          ${{ fromJSON((github.ref == 'refs/heads/release/desktop-2.0.0' || inputs.windows_x64_only) &&
           '[{"target":"x86_64-pc-windows-msvc","runner_arch":"X64","runner_group":"Default"}]' ||
           '[{"target":"x86_64-pc-windows-msvc","runner_arch":"X64","runner_group":"Default"},
           {"target":"aarch64-pc-windows-msvc","runner_arch":"X64","runner_group":"Default"},
@@ -352,15 +354,39 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ env.CHECKMATE_SOURCE_SHA }}
+          ref: ${{ github.ref == 'refs/heads/release/desktop-2.0.0' && github.sha || env.CHECKMATE_SOURCE_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify requested source
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/launcher-checkmate-support'
         run: bash scripts/ci/validate-source.sh "$CHECKMATE_SOURCE_SHA"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - name: Verify the Windows release source
+        if: github.ref == 'refs/heads/release/desktop-2.0.0'
+        run: |
+          set -euo pipefail
+          test "$CHECKMATE_SOURCE_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse refs/remotes/origin/release/desktop-2.0.0)" = "$GITHUB_SHA"
+      - name: Fetch the signed Windows x64 broker
+        if: github.ref == 'refs/heads/release/desktop-2.0.0'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: LAPKB/Launcher
+          ref: 0c664d0b77d3237e6a29df00edbdf3831cc522f2
+          ssh-key: ${{ secrets.LAPKB_SDK_READ_KEY }}
+          persist-credentials: false
+          path: .windows-broker
+          sparse-checkout: public-staging/x86_64-pc-windows-msvc
+      - name: Pin the broker verification key for the release build
+        if: github.ref == 'refs/heads/release/desktop-2.0.0'
+        run: |
+          set -euo pipefail
+          test -s .windows-broker/public-staging/x86_64-pc-windows-msvc/lapkb-licensing-broker.exe
+          echo "LAPKB_BROKER_PACKAGE_DIR=$GITHUB_WORKSPACE/.windows-broker" >> "$GITHUB_ENV"
+          echo "LAPKB_BROKER_PUBLIC_KEY=BzTUoJJEvRCaz8cxLihyZ7al2eYzVloe3TVG3Ikb7vg=" >> "$GITHUB_ENV"
       - name: Test Windows package parsers without running Windows binaries
         if: contains(matrix.target, 'windows')
         run: node --test scripts/ci/windows-package.test.mjs
@@ -371,13 +397,25 @@ jobs:
           LAPKB_PROTOCOL_READ_KEY: ${{ secrets.LAPKB_PROTOCOL_READ_KEY }}
         run: bash scripts/ci/with-private-ssh-agent.sh bash scripts/ci/build-container-candidate.sh "${{ matrix.target }}"
       - name: Prune superseded candidate artifacts
+        if: github.ref != 'refs/heads/release/desktop-2.0.0'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/prune-superseded-artifacts.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.ref != 'refs/heads/release/desktop-2.0.0'
         with:
           name: checkmate-${{ matrix.target }}-build-candidate
           path: ${{ steps.build.outputs.artifact_dir }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Store the verified Windows release candidate
+        if: github.ref == 'refs/heads/release/desktop-2.0.0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hermes-checkerboard-windows-${{ github.run_attempt }}
+          path: |
+            ${{ steps.build.outputs.artifact_dir }}/*.exe
+            ${{ steps.build.outputs.artifact_dir }}/windows-package.json
           if-no-files-found: error
           retention-days: 7
       - name: Remove this job's artifact directory
