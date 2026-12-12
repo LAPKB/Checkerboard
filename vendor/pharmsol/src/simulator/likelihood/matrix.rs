@@ -84,11 +84,8 @@ pub fn log_likelihood_matrix(
             let subject = &subject_slice[i];
 
             for (element, support_point) in row.iter_mut().zip(support_point_rows.iter()) {
-                *element = equation.estimate_log_likelihood_dense(
-                    subject,
-                    support_point.as_slice(),
-                    error_models,
-                )?;
+                *element =
+                    equation.log_likelihood(subject, support_point.as_slice(), error_models)?;
                 if let Some(ref tracker) = progress_tracker {
                     tracker.inc();
                 }
@@ -183,9 +180,9 @@ mod tests {
     }
 
     fn likelihood_error_models() -> AssayErrorModels {
-        AssayErrorModels::empty()
+        AssayErrorModels::new()
             .add(
-                0,
+                "cp",
                 AssayErrorModel::additive(ErrorPoly::new(0.0, 1.0, 0.0, 0.0), 0.0),
             )
             .expect("add error model")

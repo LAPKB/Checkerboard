@@ -72,7 +72,7 @@ pub(crate) fn analyze(ctx: &AnalysisContext) -> Result<NCAResult, NCAError> {
 
     let clearance = ctx
         .dose_amount
-        .and_then(|d| lambda_z_result.as_ref().map(|lz| (d, lz)))
+        .zip(lambda_z_result.as_ref())
         .and_then(|(d, lz)| {
             exposure
                 .auc_inf_obs
@@ -443,7 +443,7 @@ mod tests {
             .observation(24.0, 0.25, 0)
             .build();
         let occ = &subject.occasions()[0];
-        Profile::from_occasion(occ, 0, &BLQRule::Exclude).unwrap()
+        Profile::from_occasion(occ, &"0".into(), &BLQRule::Exclude).unwrap()
     }
 
     fn run_analyze(

@@ -43,6 +43,7 @@ error_sd = sqrt(lambda^2 + (
 )^2)
 "#;
 
+const ABSORBANCE_OUTPUT: &str = "predicted_absorbance";
 const DEFAULT_PRIOR_POINTS: usize = 256;
 pub const DEFAULT_MAX_CYCLES: usize = 100;
 
@@ -401,9 +402,9 @@ fn fit_npag_with_config(
             well.raw_response
         };
         builder = if well.censored {
-            builder.censored_observation(time, observation, "predicted_absorbance", Censor::BLOQ)
+            builder.censored_observation(time, observation, ABSORBANCE_OUTPUT, Censor::BLOQ)
         } else {
-            builder.observation(time, observation, "predicted_absorbance")
+            builder.observation(time, observation, ABSORBANCE_OUTPUT)
         };
         builder = builder
             .covariate("d1", time, well.normalized_doses[0])
@@ -488,7 +489,7 @@ fn fit_npag_with_config(
         .map(|value| value.fitted_lambda)
         .unwrap_or(assay_error.lambda);
     let error_models = AssayErrorModels::new().add(
-        0,
+        ABSORBANCE_OUTPUT,
         AssayErrorModel::additive(
             ErrorPoly::prediction_based(
                 assay_error.coefficients[0],
@@ -568,7 +569,7 @@ fn fit_npag_with_config(
         response_span,
     );
     let regression = regression_summary(&predictions);
-    let fitted_lambda = result.error_models().factor(0)?;
+    let fitted_lambda = result.error_models().factor(ABSORBANCE_OUTPUT)?;
     let run_cycles = result.cycles();
     let highest_probability_point = support_points
         .iter()
@@ -841,7 +842,7 @@ fn predicted_absorbance_equation() -> anyhow::Result<Analytical> {
                     metadata::Covariate::continuous("response_span"),
                 ])
                 .states(["carrier"])
-                .outputs(["predicted_absorbance"]),
+                .outputs([ABSORBANCE_OUTPUT]),
         )?)
 }
 
@@ -1318,8 +1319,7 @@ mod tests {
         assert_eq!(result.continued_from_cycles, 0);
     }
 
-    #[test]
-    fn continuation_uses_terminal_grid_and_accumulates_cycles() {
+    fn continuation_data() -> DrusanoDataSet {
         let combinations = [
             ([0.0, 0.5], 0.25),
             ([0.5, 0.0], 0.25),
@@ -1337,7 +1337,7 @@ mod tests {
                 censored: false,
             })
             .collect::<Vec<_>>();
-        let data = DrusanoDataSet {
+        DrusanoDataSet {
             drug_names: vec!["A".into(), "B".into()],
             headers: vec![],
             rows: vec![],
@@ -1354,7 +1354,12 @@ mod tests {
             max_concentrations: vec![1.0, 1.0],
             wells,
             warnings: vec![],
-        };
+        }
+    }
+
+    #[test]
+    fn continuation_uses_terminal_grid_and_accumulates_cycles() {
+        let data = continuation_data();
         let first = fit_npag_with_config(
             data.clone(),
             DrusanoAssayErrorSettings::default(),
@@ -1384,6 +1389,49 @@ mod tests {
         assert_eq!(continued.cycles, first_cycles + continued.run_cycles);
         assert_eq!(continued.assay_error.initial_lambda, first_lambda);
         assert!(!continued.support_points.is_empty());
+    }
+
+    #[test]
+    fn saved_reference_fit_resumes_with_prediction_based_assay_error() {
+        // This is the continuation sent by Checkmate when reopening a saved fit.
+        let saved: DrusanoFitContinuation = serde_json::from_str(
+            r#"{
+                "supportPoints": [{"values":[1,1,1,1,0,0,0], "probability":1}],
+                "fittedLambda":0.1, "completedCycles":7
+            }"#,
+        )
+        .unwrap();
+        let result = fit_npag_with_config(
+            continuation_data(),
+            DrusanoAssayErrorSettings {
+                coefficients: [0.02, 0.0, 0.1, 0.0],
+                lambda: saved.fitted_lambda,
+            },
+            |_, _| {},
+            32,
+            1,
+            Some(saved),
+        )
+        .unwrap();
+        assert_eq!(result.cycles, 8);
+        assert_eq!(result.assay_error.initial_lambda, 0.1);
+
+        // At this single support point, absorbance is 1 / (1 + d1 + d2).
+        // Compute -2 log likelihood independently using the fitted lambda.
+        let expected = [
+            (0.75, 2.0_f64 / 3.0),
+            (0.75, 2.0 / 3.0),
+            (0.55, 0.5),
+            (0.4, 0.4),
+        ]
+        .into_iter()
+        .map(|(observed, predicted)| {
+            let variance =
+                result.assay_error.fitted_lambda.powi(2) + (0.02 + 0.1 * predicted.powi(2)).powi(2);
+            (std::f64::consts::TAU * variance).ln() + (observed - predicted).powi(2) / variance
+        })
+        .sum::<f64>();
+        assert!((result.objective_function - expected).abs() < 1e-8);
     }
 
     #[test]
@@ -1820,7 +1868,7 @@ mod tests {
             )
             .unwrap();
         let (_, likelihood) = equation
-            .simulate_subject_dense(
+            .simulate(
                 &subject,
                 &[1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
                 Some(&error_models),

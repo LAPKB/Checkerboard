@@ -7,6 +7,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0](https://github.com/LAPKB/pharmsol/compare/pharmsol-v0.30.0...pharmsol-v0.31.0) - 2026-12-07
+
+### Added
+
+- [**breaking**] skip outputs marked AssayErrorModel::None in the likelihood ([#415](https://github.com/LAPKB/pharmsol/pull/415))
+
+## [0.30.0](https://github.com/LAPKB/pharmsol/compare/pharmsol-v0.29.4...pharmsol-v0.30.0) - 2026-12-02
+
+### Added
+
+- *(ode)* [**breaking**] update diffsol to 0.20.2 with a per-occasion step limit ([#414](https://github.com/LAPKB/pharmsol/pull/414))
+- *(dsl)* [**breaking**] add effect50 and other built-ins, with named/default call arguments ([#407](https://github.com/LAPKB/pharmsol/pull/407))
+- *(dsl)* [**breaking**] tighten the authoring DSL ([#394](https://github.com/LAPKB/pharmsol/pull/394))
+- [**breaking**] key error models by output label ([#392](https://github.com/LAPKB/pharmsol/pull/392))
+- Remove label prefixes ([#383](https://github.com/LAPKB/pharmsol/pull/383))
+
+### Fixed
+
+- *(analytical)* route dense predictions through the prediction cache ([#396](https://github.com/LAPKB/pharmsol/pull/396))
+- [**breaking**] select NCA observations by output label ([#393](https://github.com/LAPKB/pharmsol/pull/393))
+
+### Other
+
+- Replace retired macos-14 runner with macos-latest ([#412](https://github.com/LAPKB/pharmsol/pull/412))
+- Update diffsol to =0.18.0 and diffsol-la to 0.3.0 ([#400](https://github.com/LAPKB/pharmsol/pull/400))
+- Add dependency group for cranelift in dependabot ([#403](https://github.com/LAPKB/pharmsol/pull/403))
+- [**breaking**] one driver per equation family for native and DSL models ([#397](https://github.com/LAPKB/pharmsol/pull/397))
+- *(bench)* measure solver work instead of cache hits ([#395](https://github.com/LAPKB/pharmsol/pull/395))
+- Bump cranelift family to 0.136.3 ([#385](https://github.com/LAPKB/pharmsol/pull/385))
+
+## [0.29.4](https://github.com/LAPKB/pharmsol/compare/pharmsol-v0.29.3...pharmsol-v0.29.4) - 2026-10-19
+
+### Fixed
+
+- cover negative times in Data::expand grid ([#384](https://github.com/LAPKB/pharmsol/pull/384))
+
+## [0.29.3](https://github.com/LAPKB/pharmsol/compare/pharmsol-v0.29.2...pharmsol-v0.29.3) - 2026-09-15
+
+### Fixed
+
+- keep derived values real-valued in f64 buffers ([#372](https://github.com/LAPKB/pharmsol/pull/372))
+
+## [0.29.2](https://github.com/LAPKB/pharmsol/compare/pharmsol-v0.29.1...pharmsol-v0.29.2) - 2026-09-15
+
+### Fixed
+
+- pin sibling crates to the exact workspace version ([#370](https://github.com/LAPKB/pharmsol/pull/370))
+
+## [0.29.1](https://github.com/LAPKB/pharmsol/compare/pharmsol-v0.29.0...pharmsol-v0.29.1) - 2026-09-11
+
+### Added
+
+- add support for get_e2 in the DSL ([#358](https://github.com/LAPKB/pharmsol/pull/358))
+- add support for EVID==2 (covariate only) ([#363](https://github.com/LAPKB/pharmsol/pull/363))
+
+### Fixed
+
+- support derived route properties and per-occasion initialization ([#360](https://github.com/LAPKB/pharmsol/pull/360))
+
+## [0.29.0](https://github.com/LAPKB/pharmsol/compare/pharmsol-v0.28.8...pharmsol-v0.29.0) - 2026-08-27
+
+### Breaking Changes
+
+- The ahead-of-time (AOT) backend is removed; the DSL now has a single JIT-backed runtime. `compile_module_source_to_aot`, `export_execution_model_to_aot`, `load_aot_model`, `read_aot_model_info`, `load_runtime_artifact`, `AotError`, `NativeAotCompileOptions`, `NativeAotTarget`, `RuntimeArtifactFormat` and `AOT_API_VERSION` no longer exist.
+- Feature flags collapsed into a single `dsl` feature. `dsl-core`, `dsl-aot` and `dsl-aot-load` are removed; `dsl-jit` is kept as a deprecated alias for `dsl`.
+- DSL runtime types now use one name per concept: the `Native*` and `Jit*` model types are renamed to `Runtime*` (`RuntimeOdeModel`, `RuntimeAnalyticalModel`, `RuntimeSdeModel`, `RuntimeExecutionArtifact`, `CompiledRuntimeModel`), and `Native*Info` to `Runtime*Info`. The old names are gone.
+- `RuntimeCompilationTarget` and `RuntimeBackend` are removed; `compile_module_source_to_runtime` and `compile_execution_model_to_runtime` no longer take a backend/target argument.
+- ODE schedules are validated before integration: non-finite event times or amounts, and zero or negative infusion durations, now return an error instead of being silently skipped.
+
+### Added
+
+- Improve simulator stability ([#347](https://github.com/LAPKB/pharmsol/pull/347))
+
+### Other
+
+- Remove AOT as backend ([#343](https://github.com/LAPKB/pharmsol/pull/343))
+- Fable suggestions ([#354](https://github.com/LAPKB/pharmsol/pull/354))
+- Update cranelift dependencies ([#353](https://github.com/LAPKB/pharmsol/pull/353))
+
 ## [0.28.8](https://github.com/LAPKB/pharmsol/compare/pharmsol-v0.28.7...pharmsol-v0.28.8) - 2026-08-18
 
 ### Fixed

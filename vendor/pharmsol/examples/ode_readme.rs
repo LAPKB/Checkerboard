@@ -11,11 +11,9 @@ fn main() -> Result<(), pharmsol::PharmsolError> {
         params: [ke, v],
         states: [central],
         outputs: [cp],
-        routes: [
-            infusion(iv) -> central,
-        ],
+
         diffeq: |x, _p, _t, dx, _cov| {
-            dx[central] = -ke * x[central];
+            dx[central] = infusion[iv] - ke * x[central];
         },
         out: |x, _p, _t, _cov, y| {
             y[cp] = x[central] / v;
@@ -32,7 +30,7 @@ fn main() -> Result<(), pharmsol::PharmsolError> {
 
     let parameters = Parameters::with_model(&ode, [("ke", 1.022), ("v", 194.0)])
         .expect("valid named parameters");
-    let predictions = ode.estimate_predictions(&subject, &parameters)?;
+    let predictions = ode.predict(&subject, &parameters)?;
     println!(
         "state central => {}",
         ode.state_index("central").expect("central state exists")

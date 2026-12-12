@@ -15,7 +15,7 @@
 //! - [`nca`] to calculate NCA metrics from the same data structures
 //! - [`optimize`] for optimizer-oriented workflows
 //!
-//! The DSL runtime surface is feature-gated. When you enable `dsl-core`, the
+//! The DSL runtime surface is feature-gated. When you enable `dsl`, the
 //! `pharmsol::dsl` module adds parsing, analysis, compilation, and runtime
 //! entrypoints for models written as DSL source text.
 //!
@@ -49,7 +49,7 @@
 //!
 //! let parameters = Parameters::with_model(&model, [("ke", 1.022), ("v", 194.0)])
 //!     .expect("valid named parameters");
-//! let predictions = model.estimate_predictions(&subject, &parameters)?;
+//! let predictions = model.predict(&subject, &parameters)?;
 //! assert_eq!(predictions.flat_predictions().len(), 2);
 //! # Ok::<(), pharmsol::PharmsolError>(())
 //! ```
@@ -69,7 +69,7 @@
 //! | Simulate a model written in Rust | [`simulator`] or [`prelude`] | Supports analytical, ODE, and SDE models. |
 //! | Run NCA | [`nca`] or [`prelude`] | Reuses the same `Subject`, `Occasion`, and `Data` types. |
 //! | Use optimization helpers | [`optimize`] | Intended for advanced workflows. |
-//! | Parse or compile DSL source | `pharmsol::dsl` | Requires one or more DSL features. |
+//! | Parse or compile DSL source | `pharmsol::dsl` | Requires the `dsl` feature. |
 //!
 //! ## Feature Guide
 //!
@@ -78,10 +78,8 @@
 //!
 //! DSL work is feature-gated:
 //!
-//! - `dsl-core`: exposes the `pharmsol::dsl` facade and DSL compiler types
-//! - `dsl-jit`: adds in-process JIT compilation
-//! - `dsl-aot`: adds native ahead-of-time artifact compilation
-//! - `dsl-aot-load`: adds native artifact loading
+//! - `dsl`: exposes the `pharmsol::dsl` facade, the DSL compiler types, and
+//!   in-process JIT compilation
 //!
 //! ## Labels And Indices
 //!
@@ -108,10 +106,8 @@
 // Lets `ode!`, `analytical!`, and `sde!` expand to `::pharmsol::…` inside this crate too.
 extern crate self as pharmsol;
 
-#[cfg(feature = "dsl-aot")]
-mod build_support;
 pub mod data;
-#[cfg(feature = "dsl-core")]
+#[cfg(feature = "dsl")]
 pub mod dsl;
 pub mod error;
 pub mod nca;
@@ -119,14 +115,14 @@ pub mod optimize;
 mod parameter_order;
 mod parameters;
 pub mod simulator;
-#[cfg(all(test, feature = "dsl-jit"))]
+#[cfg(all(test, feature = "dsl"))]
 mod test_fixtures;
 
 //extension traits
 pub use crate::data::builder::SubjectBuilderExt;
 pub use crate::data::Interpolation::*;
 pub use crate::data::*;
-pub use crate::optimize::effect::get_e2;
+pub use crate::optimize::effect::{estimate_effect_2, estimate_effect_3};
 pub use crate::optimize::parameters::ParameterOptimizer;
 pub use crate::simulator::equation::analytical::*;
 pub use crate::simulator::equation::metadata;
@@ -134,11 +130,12 @@ pub use crate::simulator::equation::{
     self,
     ode::{ExplicitRkTableau, OdeSolver, SdirkTableau},
     Analytical, AnalyticalKernel, Cache, Equation, ModelKind, ModelMetadata, ModelMetadataError,
-    NameDomain, Predictions, RouteInputPolicy, RouteKind, State, ValidatedModelMetadata, ODE, SDE,
+    NameDomain, Predictions, RouteInputPolicy, RouteKind, ValidatedModelMetadata, ODE, SDE,
 };
 pub use error::PharmsolError;
 pub use nalgebra::dmatrix;
 pub use parameters::{ParameterError, ParameterOrder, Parameters};
+pub use pharmsol_dsl::effect50;
 #[doc(hidden)]
 pub use pharmsol_macros::{analytical as __analytical_impl, ode as __ode_impl, sde as __sde_impl};
 pub use std::collections::HashMap;
@@ -147,7 +144,10 @@ pub use std::collections::HashMap;
 ///
 /// This is the primary entry point for building pharmacometric ODE models.
 /// The macro generates and validates an `ODE` model and automatically generates its metadata
-/// (parameter names, state labels, output labels, route declarations).
+/// (parameter names, state labels, output labels, and inferred input routes).
+/// Write `bolus[oral] * oral_scale` and `infusion[iv] * iv_scale` in the derivative
+/// RHS. The macro uses the existing simulator input vectors; no `routes` or `fa`
+/// field is needed. Use `lag` for delayed bolus inputs.
 ///
 /// # Fields
 ///
@@ -158,10 +158,8 @@ pub use std::collections::HashMap;
 /// | `covariates` | no | Covariate identifiers `[wt, age]` |
 /// | `states` | yes | State identifiers `[gut, central]` |
 /// | `outputs` | yes | Output identifiers `[cp]` |
-/// | `routes` | no | Route declarations `[bolus(oral) -> gut, infusion(iv) -> central]` |
 /// | `diffeq` | yes | Closure `\|x, p, t, dx, cov\| { … }` writing derivatives into `dx` |
 /// | `lag` | no | Closure returning route‑specific lag times via `lag! { route => expr }` |
-/// | `fa` | no | Closure returning bioavailability fractions |
 /// | `init` | no | Closure setting initial state values |
 /// | `out` | yes | Closure `\|x, p, t, cov, y\| { … }` mapping states to outputs |
 /// | `crate` | no | Escape hatch to override the resolved `pharmsol` path, e.g. `"my_vendor::pharmsol"` |
@@ -174,9 +172,8 @@ pub use std::collections::HashMap;
 ///     params: [ke, v],
 ///     states: [central],
 ///     outputs: [cp],
-///     routes: [infusion(iv) -> central],
 ///     diffeq: |x, _p, _t, dx, _cov| {
-///         dx[central] = -ke * x[central];
+///         dx[central] = infusion[iv] - ke * x[central];
 ///     },
 ///     out: |x, _p, _t, _cov, y| {
 ///         y[cp] = x[central] / v;
@@ -343,7 +340,7 @@ pub mod prelude {
     pub use crate::data::{
         builder::SubjectBuilderExt,
         error_model::{AssayErrorModel, AssayErrorModels, ErrorPoly},
-        event::{AUCMethod, BLQRule, Route},
+        event::{AUCMethod, BLQRule, OutputLabel, Route},
         Covariates, Data, Event, Interpolation, Occasion, Subject,
     };
 

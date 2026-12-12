@@ -13,13 +13,11 @@ fn main() {
         covariates: [creatinine, age],
         states: [gut, central],
         outputs: [cp],
-        routes: [
-            bolus(oral) -> gut,
-        ],
+
         diffeq: |x, _t, dx| {
             let scaled_ke = ke * (creatinine / 75.0).powf(0.75) * (age / 25.0).powf(0.5);
 
-            dx[gut] = -ka * x[gut];
+            dx[gut] = bolus[oral] - ka * x[gut];
             dx[central] = ka * x[gut] - scaled_ke * x[central];
         },
         // This blocks defines the lag-time of the bolus dose
@@ -55,7 +53,7 @@ fn main() {
     let params = Parameters::with_model(&ode, [("ka", ka), ("ke", ke), ("tlag", tlag), ("v", v)])
         .expect("valid named parameters");
 
-    let result = ode.estimate_predictions(&subject, &params).unwrap();
+    let result = ode.predict(&subject, &params).unwrap();
 
     for pred in result.predictions() {
         println!(
