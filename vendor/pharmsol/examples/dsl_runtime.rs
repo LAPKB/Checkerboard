@@ -5,9 +5,9 @@
 //! to estimate predictions — no recompilation of the host binary needed.
 //!
 //! Run with:
-//! cargo run --example dsl_runtime_jit --features dsl-jit
+//! cargo run --example dsl_runtime --features dsl
 
-#[cfg(feature = "dsl-jit")]
+#[cfg(feature = "dsl")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::io;
 
@@ -21,9 +21,8 @@ params = ke, v
 states = central
 outputs = cp
 
-infusion(iv) -> central
 
-dx(central) = -ke * central
+dx(central) = infusion(iv) - ke * central
 
 out(cp) = central / v
 "#;
@@ -44,7 +43,6 @@ out(cp) = central / v
     let model = pharmsol::dsl::compile_module_source_to_runtime(
         model_source,
         Some("bimodal_ke"),
-        pharmsol::dsl::RuntimeCompilationTarget::Jit,
         on_compile_event,
     )?;
     let support_point = Parameters::with_model(&model, [("ke", 1.2), ("v", 50.0)])?;
@@ -63,7 +61,7 @@ out(cp) = central / v
 
     // 4. Estimate predictions for one support point.
     let predictions = model
-        .estimate_predictions(&subject, &support_point)?
+        .predict(&subject, &support_point)?
         .into_subject()
         .ok_or_else(|| io::Error::other("expected subject predictions"))?;
 
@@ -81,8 +79,8 @@ out(cp) = central / v
     Ok(())
 }
 
-#[cfg(not(feature = "dsl-jit"))]
+#[cfg(not(feature = "dsl"))]
 fn main() {
-    eprintln!("Run with: cargo run --example bimodal_ke_dsl_runtime_jit --features dsl-jit");
+    eprintln!("Run with: cargo run --example dsl_runtime --features dsl");
     std::process::exit(1);
 }

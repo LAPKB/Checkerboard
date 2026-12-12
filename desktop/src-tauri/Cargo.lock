@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "checkmate-desktop"
-version = "2.0.4"
+version = "2.0.5"
 dependencies = [
  "anyhow",
  "calamine",
@@ -1228,9 +1228,9 @@ dependencies = [
 
 [[package]]
 name = "diffsol"
-version = "0.16.1"
+version = "0.20.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5df81c513abe1e17db8a8b2f6da885ead5dc979fb154e95e9b6ea522bc2370fc"
+checksum = "4e3a7cd909162eb9f4703526d9a1834e8dd5dd18844cf0a4a27f19d9f28936ad"
 dependencies = [
  "diffsol-la",
  "diffsol-nl",
@@ -1244,9 +1244,9 @@ dependencies = [
 
 [[package]]
 name = "diffsol-la"
-version = "0.1.1"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fd836b0b52b6459b1e16c4ebfe267599b39c07a2eb638426a4e72a279a4e384"
+checksum = "ef677e89c1dd98c418bf31371912ed1e6caa2771500721f2202841914f0acc45"
 dependencies = [
  "faer",
  "faer-traits",
@@ -1257,9 +1257,9 @@ dependencies = [
 
 [[package]]
 name = "diffsol-nl"
-version = "0.1.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b24ab3f56ff94c563ab85e7897ba57f884617d0dc83a081028d28ec800213a1"
+checksum = "aeb8f75c65423b30e0a5a76ffddc9ce726b07e0c2dbbfa9b43508daca59bfea0"
 dependencies = [
  "diffsol-la",
  "log",
@@ -3932,7 +3932,7 @@ dependencies = [
 
 [[package]]
 name = "pharmsol"
-version = "0.28.8"
+version = "0.31.0"
 dependencies = [
  "ahash",
  "argmin",
@@ -3957,9 +3957,9 @@ dependencies = [
 
 [[package]]
 name = "pharmsol-dsl"
-version = "0.28.8"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e0cd4ed5ed2505549b9bf73b0cec2b77996be1b1a2cd51ec8557f005b77091e"
+checksum = "a0d18fad02e51d39dd00c6bad9d082a3b42f3d6f45b2c6210d2d4c5532fc484c"
 dependencies = [
  "serde",
  "serde_json",
@@ -3968,9 +3968,9 @@ dependencies = [
 
 [[package]]
 name = "pharmsol-macros"
-version = "0.28.8"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5c87ed0d31f3924dbf07c87d9a023c6bb421e8fdf05c349536846d22a1c3ef2"
+checksum = "ff8d624a3ff74b89a9178f49ddb3652dd85e581629c65944d8ff1f34036426a0"
 dependencies = [
  "pharmsol-dsl",
  "proc-macro-crate 3.5.0",
@@ -4080,9 +4080,9 @@ dependencies = [
 
 [[package]]
 name = "pmcore"
-version = "0.27.1"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b4a4d0a5baeeaaa8960f43f5b93936525deff4d845fee73aa550e05f174d8fa"
+checksum = "3ae826905df0b6386c3fb944d3c3cf943010e61e5dbe3f14d2c82853e5f2fa54"
 dependencies = [
  "anyhow",
  "argmin",

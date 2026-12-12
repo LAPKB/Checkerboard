@@ -13,7 +13,9 @@
 use crate::data::error_model::ErrorPoly;
 use crate::prelude::simulator::Prediction;
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 use std::fmt;
+use std::sync::Arc;
 
 // ============================================================================
 // Shared Analysis Types
@@ -173,8 +175,9 @@ impl fmt::Display for InputLabel {
 }
 
 impl PartialEq<usize> for InputLabel {
+    /// Labels compare as text: `"1" == 1`, but `"01" != 1`.
     fn eq(&self, other: &usize) -> bool {
-        self.index() == Some(*other)
+        self.0 == other.to_string()
     }
 }
 
@@ -199,15 +202,19 @@ impl PartialEq<&InputLabel> for usize {
 /// Public label for an observation output.
 ///
 /// [`Observation`] stores the original user-facing output name in this type.
+///
+/// The name is shared, so cloning a label (as every [`Prediction`] does) is a
+/// reference-count increment rather than a string copy.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct OutputLabel(String);
+#[serde(from = "String", into = "String")]
+pub struct OutputLabel(Arc<str>);
 
 impl OutputLabel {
     /// Create a new public label.
     ///
     /// Prefer stable names when the model declares named outputs.
     pub fn new(label: impl ToString) -> Self {
-        Self(label.to_string())
+        Self(label.to_string().into())
     }
 
     /// Borrow the stored label as a string.
@@ -226,24 +233,38 @@ impl OutputLabel {
 
 impl From<String> for OutputLabel {
     fn from(value: String) -> Self {
-        Self(value)
+        Self(value.into())
     }
 }
 
 impl From<&str> for OutputLabel {
     fn from(value: &str) -> Self {
-        Self(value.to_string())
+        Self(value.into())
     }
 }
 
 impl From<usize> for OutputLabel {
     fn from(value: usize) -> Self {
-        Self(value.to_string())
+        Self(value.to_string().into())
+    }
+}
+
+impl From<OutputLabel> for String {
+    fn from(value: OutputLabel) -> Self {
+        value.0.to_string()
     }
 }
 
 impl AsRef<str> for OutputLabel {
     fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+/// Lets label-keyed maps be searched with a plain `&str`, without building an
+/// [`OutputLabel`].
+impl Borrow<str> for OutputLabel {
+    fn borrow(&self) -> &str {
         self.as_str()
     }
 }
@@ -255,8 +276,9 @@ impl fmt::Display for OutputLabel {
 }
 
 impl PartialEq<usize> for OutputLabel {
+    /// Labels compare as text: `"1" == 1`, but `"01" != 1`.
     fn eq(&self, other: &usize) -> bool {
-        self.index() == Some(*other)
+        *self.0 == other.to_string()
     }
 }
 
@@ -278,6 +300,15 @@ impl PartialEq<&OutputLabel> for usize {
     }
 }
 
+/// How events that share a time are ordered: observations first (they see
+/// the state before any dose at that time), then boluses, then infusions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SameTimeOrder {
+    Observation,
+    Bolus,
+    Infusion,
+}
+
 impl Event {
     /// Get the time of the event
     pub fn time(&self) -> f64 {
@@ -290,17 +321,15 @@ impl Event {
 
     /// Compare events by time, with observations before doses at equal times.
     pub(crate) fn cmp_time_then_type(&self, other: &Self) -> std::cmp::Ordering {
-        fn rank(event: &Event) -> u8 {
-            match event {
-                Event::Observation(_) => 0,
-                Event::Bolus(_) => 1,
-                Event::Infusion(_) => 2,
-            }
-        }
+        let order = |event: &Event| match event {
+            Event::Observation(_) => SameTimeOrder::Observation,
+            Event::Bolus(_) => SameTimeOrder::Bolus,
+            Event::Infusion(_) => SameTimeOrder::Infusion,
+        };
 
         self.time()
             .total_cmp(&other.time())
-            .then_with(|| rank(self).cmp(&rank(other)))
+            .then_with(|| order(self).cmp(&order(other)))
     }
 
     /// Increment the event time by a specified delta
@@ -692,17 +721,13 @@ impl Observation {
 
     /// Create a [`Prediction`] from this observation.
     ///
-    /// This is a low-level helper for code paths that already operate on a
-    /// resolved or numeric output index. Named output labels must be resolved by
-    /// the caller before this conversion happens.
+    /// The prediction keeps this observation's output label.
     pub fn to_prediction(&self, pred: f64, state: Vec<f64>) -> Prediction {
         Prediction {
             time: self.time(),
             observation: self.value(),
             prediction: pred,
-            outeq: self
-                .outeq_index()
-                .expect("prediction requires a resolved or numeric output label"),
+            outeq: self.outeq.clone(),
             errorpoly: self.errorpoly(),
             state,
             occasion: self.occasion(),
@@ -774,6 +799,14 @@ impl fmt::Display for Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_compare_to_numbers_as_text() {
+        assert_eq!(InputLabel::new("1"), 1);
+        assert_eq!(OutputLabel::new("10"), 10);
+        assert_ne!(InputLabel::new("01"), 1);
+        assert_ne!(OutputLabel::new("outeq_1"), 1);
+    }
 
     #[test]
     fn test_bolus_creation() {

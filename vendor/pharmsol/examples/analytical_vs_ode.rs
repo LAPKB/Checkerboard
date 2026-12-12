@@ -89,11 +89,9 @@ fn one_cmt_iv() {
         params: [ke, v],
         states: [central],
         outputs: [cp],
-        routes: [
-            infusion(iv) -> central,
-        ],
+
         diffeq: |x, _p, _t, dx, _cov| {
-            dx[central] = -ke * x[central];
+            dx[central] = infusion[iv] - ke * x[central];
         },
         out: |x, _p, _t, _cov, y| {
             y[cp] = x[central] / v;
@@ -103,10 +101,8 @@ fn one_cmt_iv() {
     let subject = subject_iv("iv", "cp");
     let parameters = Parameters::with_model(&analytical, [("ke", 0.1), ("v", 50.0)]).unwrap();
 
-    let pred_a = analytical
-        .estimate_predictions(&subject, &parameters)
-        .unwrap();
-    let pred_o = ode.estimate_predictions(&subject, &parameters).unwrap();
+    let pred_a = analytical.predict(&subject, &parameters).unwrap();
+    let pred_o = ode.predict(&subject, &parameters).unwrap();
     print_comparison("One-compartment IV", &pred_a, &pred_o);
 }
 
@@ -132,11 +128,9 @@ fn one_cmt_oral() {
         params: [ka, ke, v],
         states: [gut, central],
         outputs: [cp],
-        routes: [
-            bolus(oral) -> gut,
-        ],
+
         diffeq: |x, _p, _t, dx, _cov| {
-            dx[gut] = -ka * x[gut];
+            dx[gut] = bolus[oral] - ka * x[gut];
             dx[central] = ka * x[gut] - ke * x[central];
         },
         out: |x, _p, _t, _cov, y| {
@@ -148,10 +142,8 @@ fn one_cmt_oral() {
     let parameters =
         Parameters::with_model(&analytical, [("ka", 1.0), ("ke", 0.1), ("v", 50.0)]).unwrap();
 
-    let pred_a = analytical
-        .estimate_predictions(&subject, &parameters)
-        .unwrap();
-    let pred_o = ode.estimate_predictions(&subject, &parameters).unwrap();
+    let pred_a = analytical.predict(&subject, &parameters).unwrap();
+    let pred_o = ode.predict(&subject, &parameters).unwrap();
     print_comparison("One-compartment oral", &pred_a, &pred_o);
 }
 
@@ -177,11 +169,9 @@ fn two_cmt_iv() {
         params: [ke, kcp, kpc, v],
         states: [central, peripheral],
         outputs: [cp],
-        routes: [
-            infusion(iv) -> central,
-        ],
+
         diffeq: |x, _p, _t, dx, _cov| {
-            dx[central] = -ke * x[central] - kcp * x[central] + kpc * x[peripheral];
+            dx[central] = infusion[iv] - ke * x[central] - kcp * x[central] + kpc * x[peripheral];
             dx[peripheral] = kcp * x[central] - kpc * x[peripheral];
         },
         out: |x, _p, _t, _cov, y| {
@@ -196,10 +186,8 @@ fn two_cmt_iv() {
     )
     .unwrap();
 
-    let pred_a = analytical
-        .estimate_predictions(&subject, &parameters)
-        .unwrap();
-    let pred_o = ode.estimate_predictions(&subject, &parameters).unwrap();
+    let pred_a = analytical.predict(&subject, &parameters).unwrap();
+    let pred_o = ode.predict(&subject, &parameters).unwrap();
     print_comparison("Two-compartment IV", &pred_a, &pred_o);
 }
 
@@ -225,11 +213,9 @@ fn two_cmt_oral() {
         params: [ka, ke, kcp, kpc, v],
         states: [gut, central, peripheral],
         outputs: [cp],
-        routes: [
-            bolus(oral) -> gut,
-        ],
+
         diffeq: |x, _p, _t, dx, _cov| {
-            dx[gut] = -ka * x[gut];
+            dx[gut] = bolus[oral] - ka * x[gut];
             dx[central] = ka * x[gut] - ke * x[central] - kcp * x[central] + kpc * x[peripheral];
             dx[peripheral] = kcp * x[central] - kpc * x[peripheral];
         },
@@ -251,10 +237,8 @@ fn two_cmt_oral() {
     )
     .unwrap();
 
-    let pred_a = analytical
-        .estimate_predictions(&subject, &parameters)
-        .unwrap();
-    let pred_o = ode.estimate_predictions(&subject, &parameters).unwrap();
+    let pred_a = analytical.predict(&subject, &parameters).unwrap();
+    let pred_o = ode.predict(&subject, &parameters).unwrap();
     print_comparison("Two-compartment oral", &pred_a, &pred_o);
 }
 

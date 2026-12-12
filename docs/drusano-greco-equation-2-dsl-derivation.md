@@ -189,14 +189,16 @@ produced by the polynomial have absorbance units. The higher-order coefficients
 have the corresponding inverse powers of absorbance needed to produce a
 standard deviation in absorbance units.
 
-The defaults are \((C_0,C_1,C_2,C_3)=(0.02,0,0.1,0)\) and initial
+The defaults are \((C_0,C_1,C_2,C_3)=(0.01,0,0,0)\) and initial
 \(\lambda=0.01\). Polynomial coefficients remain fixed during a fit. A zero lambda
 is valid and leaves that variance component off; a positive starting value may
 be optimized by NPAG. Fit output records both the initial and fitted values.
 
-Checkmate vendors a narrowly extended `pharmsol` dependency so an assay error
-polynomial can explicitly select prediction-based evaluation. The legacy
-observation-based constructor remains unchanged for other uses.
+PMcore matches observations and assay errors to the equation output by its
+exact name, `predicted_absorbance`. Checkmate vendors `pharmsol` 0.31.0 with
+one extension in `src/data/error_model.rs`. `ErrorPoly::prediction_based`
+evaluates the polynomial on the prediction. The default constructor evaluates
+it on the observation. The two modes have distinct likelihood cache keys.
 
 ## 6. Absorbance censoring
 

@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "pharmsol"
-version = "0.28.8"
+version = "0.31.0"
 authors = [
     "Julián D. Otálvaro <juliandavid347@gmail.com>",
     "Markus Hovd",
@@ -31,19 +31,13 @@ repository = "https://github.com/LAPKB/pharmsol"
 
 [features]
 default = []
-dsl-aot = ["dsl-core"]
-dsl-aot-load = [
-    "dsl-core",
-    "dep:libloading",
-]
-dsl-core = []
-dsl-jit = [
-    "dsl-core",
+dsl = [
     "dep:cranelift",
     "dep:cranelift-jit",
     "dep:cranelift-module",
     "dep:cranelift-native",
 ]
+dsl-jit = ["dsl"]
 
 [lib]
 name = "pharmsol"
@@ -67,12 +61,12 @@ name = "covariates"
 path = "examples/covariates.rs"
 
 [[example]]
-name = "dsl_jit_analytical_covariates"
-path = "examples/dsl_jit_analytical_covariates.rs"
+name = "dsl_analytical_covariates"
+path = "examples/dsl_analytical_covariates.rs"
 
 [[example]]
-name = "dsl_runtime_jit"
-path = "examples/dsl_runtime_jit.rs"
+name = "dsl_runtime"
+path = "examples/dsl_runtime.rs"
 
 [[example]]
 name = "macro_vs_handwritten_one_cpt"
@@ -115,12 +109,52 @@ name = "bimodal_ke_entrypoint_matrix"
 path = "tests/bimodal_ke_entrypoint_matrix.rs"
 
 [[test]]
+name = "bolus_reinit_stop_time"
+path = "tests/bolus_reinit_stop_time.rs"
+
+[[test]]
+name = "dsl_builtin_functions"
+path = "tests/dsl_builtin_functions.rs"
+
+[[test]]
+name = "dsl_constant_derived"
+path = "tests/dsl_constant_derived.rs"
+
+[[test]]
+name = "dsl_inline_inputs"
+path = "tests/dsl_inline_inputs.rs"
+
+[[test]]
 name = "dsl_numeric_equality"
 path = "tests/dsl_numeric_equality.rs"
 
 [[test]]
 name = "dsl_time_keyword"
 path = "tests/dsl_time_keyword.rs"
+
+[[test]]
+name = "edge_cases"
+path = "tests/edge_cases.rs"
+
+[[test]]
+name = "error_model_entry_points"
+path = "tests/error_model_entry_points.rs"
+
+[[test]]
+name = "error_model_labels"
+path = "tests/error_model_labels.rs"
+
+[[test]]
+name = "estimate_effect_2_backend_parity"
+path = "tests/estimate_effect_2_backend_parity.rs"
+
+[[test]]
+name = "estimate_effect_3_backend_parity"
+path = "tests/estimate_effect_3_backend_parity.rs"
+
+[[test]]
+name = "extreme_stiffness"
+path = "tests/extreme_stiffness.rs"
 
 [[test]]
 name = "full_feature_dsl_backend_parity"
@@ -135,6 +169,10 @@ name = "mod"
 path = "tests/mod.rs"
 
 [[test]]
+name = "numeric_labels"
+path = "tests/numeric_labels.rs"
+
+[[test]]
 name = "numerical_stability"
 path = "tests/numerical_stability.rs"
 
@@ -145,6 +183,10 @@ path = "tests/ode_macro_lowering.rs"
 [[test]]
 name = "ode_optimizations"
 path = "tests/ode_optimizations.rs"
+
+[[test]]
+name = "ode_rhs_inputs"
+path = "tests/ode_rhs_inputs.rs"
 
 [[test]]
 name = "runtime_backend_matrix"
@@ -162,15 +204,15 @@ path = "tests/test_pf.rs"
 name = "test_solvers"
 path = "tests/test_solvers.rs"
 
+[[test]]
+name = "unfitted_outputs"
+path = "tests/unfitted_outputs.rs"
+
 [[bench]]
 name = "dsl_matrix"
 path = "benches/dsl_matrix.rs"
 harness = false
-required-features = [
-    "dsl-jit",
-    "dsl-aot",
-    "dsl-aot-load",
-]
+required-features = ["dsl"]
 
 [[bench]]
 name = "native_matrix"
@@ -187,34 +229,29 @@ version = "0.11.0"
 version = "0.5.1"
 
 [dependencies.cranelift]
-version = "0.134.3"
+version = "0.136.3"
 optional = true
 
 [dependencies.cranelift-jit]
-version = "0.134.3"
+version = "0.136.3"
 optional = true
 
 [dependencies.cranelift-module]
-version = "0.134.3"
+version = "0.136.3"
 optional = true
 
 [dependencies.cranelift-native]
-version = "0.134.3"
+version = "0.136.3"
 optional = true
 
 [dependencies.csv]
 version = "1.4.0"
 
 [dependencies.diffsol]
-version = "=0.16.1"
+version = "=0.20.2"
 
 [dependencies.diffsol-la]
-version = "0.1.0"
-
-[dependencies.libloading]
-version = "0.9.0"
-features = []
-optional = true
+version = "0.3.1"
 
 [dependencies.nalgebra]
 version = "0.35.0"
@@ -224,10 +261,10 @@ version = "0.17.2"
 features = ["rayon"]
 
 [dependencies.pharmsol-dsl]
-version = "0.28.8"
+version = "=0.31.0"
 
 [dependencies.pharmsol-macros]
-version = "0.28.8"
+version = "=0.31.0"
 
 [dependencies.quick_cache]
 version = "0.7.0"
@@ -266,9 +303,3 @@ features = ["html_reports"]
 
 [dev-dependencies.tempfile]
 version = "3.27.0"
-
-[dev-dependencies.tiny_http]
-version = "0.12.0"
-
-[dev-dependencies.webbrowser]
-version = "1.2.1"

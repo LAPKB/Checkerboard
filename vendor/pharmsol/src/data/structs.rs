@@ -5,6 +5,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::OnceLock;
+
+/// Times, values and censoring flags for one output label
+pub(crate) type ObservedSeries = (Vec<f64>, Vec<f64>, Vec<Censor>);
 
 /// The main data container for pharmacokinetic/pharmacodynamic data
 ///
@@ -149,6 +153,13 @@ impl Data {
     ///   to zero and the dataset is returned unchanged.
     /// * `tad` - Additional time to add after the last dose (time after dose)
     ///
+    /// The grid for each occasion starts at 0. If the occasion's earliest event
+    /// (dose or observation) is before 0, the grid instead starts at that event
+    /// and continues from the next multiple of `idelta`, so the simulation
+    /// still starts at the first real event and every later grid time is a
+    /// multiple of `idelta` measured from t = 0. The grid ends at the last dose
+    /// (or infusion end) of the occasion plus `tad`, inclusive.
+    ///
     /// # Returns
     ///
     /// A new `Data` object with expanded observations
@@ -160,7 +171,7 @@ impl Data {
         // Work in integer microseconds so the grid always makes progress.
         // A sub-microsecond `idelta` would otherwise round back to the previous
         // time on every iteration and spin forever.
-        let step_us = (idelta * 1e6).round() as u64;
+        let step_us = (idelta * 1e6).round() as i64;
         if step_us == 0 {
             return self.clone();
         }
@@ -194,14 +205,27 @@ impl Data {
                             .unwrap_or(0.0)
                             + tad;
 
+                        // Earliest event of this occasion. The grid starts here when it is
+                        // before 0, so dosing histories with negative times are covered.
+                        let first_time = occasion
+                            .events
+                            .iter()
+                            .map(|event| match event {
+                                Event::Bolus(bolus) => bolus.time(),
+                                Event::Infusion(infusion) => infusion.time(),
+                                Event::Observation(obs) => obs.time(),
+                            })
+                            .min_by(|a, b| a.partial_cmp(b).unwrap())
+                            .unwrap_or(0.0);
+
                         // Create a set of existing (time, outeq) pairs for fast lookup
-                        let existing_obs: std::collections::HashSet<(u64, OutputLabel)> =
+                        let existing_obs: std::collections::HashSet<(i64, OutputLabel)> =
                             old_events
                                 .iter()
                                 .filter_map(|event| match event {
                                     Event::Observation(obs) => {
                                         // Convert to microseconds for consistent comparison
-                                        let time_key = (obs.time() * 1e6).round() as u64;
+                                        let time_key = (obs.time() * 1e6).round() as i64;
                                         Some((time_key, obs.outeq().clone()))
                                     }
                                     _ => None,
@@ -211,11 +235,7 @@ impl Data {
                         // Generate new observation times, stepping in integer
                         // microseconds to guarantee forward progress.
                         let mut new_events = Vec::new();
-                        let last_time_us = (last_time * 1e6).round() as u64;
-                        let mut time_key = 0u64;
-                        while time_key <= last_time_us {
-                            let time = time_key as f64 / 1e6;
-
+                        let mut add_grid_point = |time: f64, time_key: i64| {
                             for outeq in &outeq_values {
                                 // Only add if this (time, outeq) combination doesn't exist
                                 if !existing_obs.contains(&(time_key, outeq.clone())) {
@@ -230,7 +250,30 @@ impl Data {
                                     new_events.push(Event::Observation(obs));
                                 }
                             }
+                        };
 
+                        // Signed microseconds, so times before 0 neither saturate nor
+                        // collide. When the first event is before 0, the grid starts with
+                        // a point at that event's exact time, so it is never moved across
+                        // the first dose or before the simulation start. It then continues
+                        // from the first multiple of `step_us` strictly after that event,
+                        // to stay aligned with the grid after 0.
+                        let last_time_us = (last_time * 1e6).round() as i64;
+                        let mut time_key = if first_time < 0.0 {
+                            let first_time_us = (first_time * 1e6).round() as i64;
+                            if first_time <= last_time {
+                                add_grid_point(first_time, first_time_us);
+                            }
+                            let mut aligned = -(-first_time_us).div_euclid(step_us) * step_us;
+                            if aligned as f64 / 1e6 <= first_time {
+                                aligned += step_us;
+                            }
+                            aligned
+                        } else {
+                            0
+                        };
+                        while time_key <= last_time_us {
+                            add_grid_point(time_key as f64 / 1e6, time_key);
                             time_key += step_us;
                         }
 
@@ -352,6 +395,10 @@ impl From<Subject> for Data {
 pub struct Subject {
     id: String,
     occasions: Vec<Occasion>,
+    /// Memoized [`Subject::hash`]. Every method that hands out the occasions
+    /// mutably clears it.
+    #[serde(skip)]
+    hash: OnceLock<u64>,
 }
 impl Subject {
     /// Create a new subject with the given ID and occasions
@@ -361,7 +408,7 @@ impl Subject {
     /// * `id` - The subject identifier
     /// * `occasions` - Vector of occasions for this subject
     pub(crate) fn new(id: String, occasions: Vec<Occasion>) -> Self {
-        let mut subject = Subject { id, occasions };
+        let mut subject = Subject::from_occasions(id, occasions);
         for occasion in subject.occasions.iter_mut() {
             occasion.sort();
         }
@@ -400,16 +447,22 @@ impl Subject {
     ///
     /// A new subject containing the specified occasions
     pub fn from_occasions(id: String, occasions: Vec<Occasion>) -> Self {
-        Subject { id, occasions }
+        Subject {
+            id,
+            occasions,
+            hash: OnceLock::new(),
+        }
     }
 
     /// Iterate over a mutable reference to the occasions
     pub fn occasions_mut(&mut self) -> &mut Vec<Occasion> {
+        self.hash.take();
         &mut self.occasions
     }
 
     /// Get a mutable iterator to the occasions
     pub fn occasions_iter_mut(&'_ mut self) -> std::slice::IterMut<'_, Occasion> {
+        self.hash.take();
         self.occasions.iter_mut()
     }
 
@@ -438,6 +491,7 @@ impl Subject {
     ///
     /// An `Option` containing a mutable reference to the occasion if found, or `None` if not found
     pub fn get_occasion_mut(&mut self, index: usize) -> Option<&mut Occasion> {
+        self.hash.take();
         self.occasions.iter_mut().find(|occ| occ.index() == index)
     }
 
@@ -456,6 +510,7 @@ impl Subject {
     ///
     /// A mutable iterator yielding references to occasions
     pub fn iter_mut(&'_ mut self) -> std::slice::IterMut<'_, Occasion> {
+        self.hash.take();
         self.occasions.iter_mut()
     }
 
@@ -480,7 +535,12 @@ impl Subject {
     /// Calculate the hash for a subject
     ///
     /// The hash is produced over all events and all covariates of the subject, providing a unique identifier for the subject data.
+    /// It is computed once and reused until the subject is modified.
     pub fn hash(&self) -> u64 {
+        *self.hash.get_or_init(|| self.compute_hash())
+    }
+
+    fn compute_hash(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = ahash::AHasher::default();
         self.id.hash(&mut hasher);
@@ -504,10 +564,17 @@ impl Subject {
                     crate::data::event::Event::Observation(obs) => {
                         2u8.hash(&mut hasher);
                         obs.time().to_bits().hash(&mut hasher);
-                        if let Some(v) = obs.value() {
-                            v.to_bits().hash(&mut hasher);
-                        }
+                        obs.value().map(f64::to_bits).hash(&mut hasher);
                         obs.outeq().hash(&mut hasher);
+                        // Cached predictions carry these, and the likelihood
+                        // reads them back.
+                        (obs.censoring() as u8).hash(&mut hasher);
+                        obs.errorpoly()
+                            .map(|poly| {
+                                let (c0, c1, c2, c3) = poly.coefficients();
+                                [c0, c1, c2, c3].map(f64::to_bits)
+                            })
+                            .hash(&mut hasher);
                     }
                 }
             }
@@ -543,7 +610,7 @@ impl<'a> IntoIterator for &'a mut Subject {
     type IntoIter = std::slice::IterMut<'a, Occasion>;
     /// Iterate mutably over all occasions in the subject
     fn into_iter(self) -> Self::IntoIter {
-        self.occasions.iter_mut()
+        self.iter_mut()
     }
 }
 
@@ -779,19 +846,6 @@ impl Occasion {
         self.events.iter_mut()
     }
 
-    pub(crate) fn initial_time(&self) -> f64 {
-        //TODO this can be pre-computed when the struct is initially created
-        self.events
-            .iter()
-            .map(|event| match event {
-                Event::Observation(observation) => observation.time(),
-                Event::Bolus(bolus) => bolus.time(),
-                Event::Infusion(infusion) => infusion.time(),
-            })
-            .min_by(|a, b| a.partial_cmp(b).unwrap())
-            .unwrap_or(0.0)
-    }
-
     /// Get an iterator over all events
     ///
     /// # Returns
@@ -957,23 +1011,62 @@ impl Occasion {
     // Observation Extraction
     // ========================================================================
 
-    /// Extract time-concentration data for a specific output equation
+    /// Output labels carried by the observations in this occasion, in order of
+    /// first appearance
+    pub(crate) fn output_labels(&self) -> Vec<OutputLabel> {
+        let mut labels: Vec<OutputLabel> = Vec::new();
+        for event in &self.events {
+            if let Event::Observation(obs) = event {
+                if !labels.contains(obs.outeq()) {
+                    labels.push(obs.outeq().clone());
+                }
+            }
+        }
+        labels
+    }
+
+    /// Resolve an optional output label selection
+    ///
+    /// `Some(label)` is returned as-is; `None` selects the first output label
+    /// present in the occasion's observations.
+    pub(crate) fn resolve_output_label(
+        &self,
+        outeq: Option<&OutputLabel>,
+    ) -> Result<OutputLabel, ObservationError> {
+        match outeq {
+            Some(label) => Ok(label.clone()),
+            None => self
+                .output_labels()
+                .into_iter()
+                .next()
+                .ok_or(ObservationError::InsufficientData { n: 0, required: 2 }),
+        }
+    }
+
+    /// Extract time-concentration data for a specific output label
     ///
     /// # Arguments
     ///
-    /// * `outeq` - Output equation index to extract
+    /// * `outeq` - Output label to extract
     ///
     /// # Returns
     ///
-    /// Tuple of (times, concentrations, censoring) vectors
-    pub(crate) fn get_observations(&self, outeq: usize) -> (Vec<f64>, Vec<f64>, Vec<Censor>) {
+    /// Tuple of (times, concentrations, censoring) vectors, or
+    /// [`ObservationError::NoObservations`] naming the labels that are present
+    /// when no observation carries `outeq`.
+    pub(crate) fn get_observations(
+        &self,
+        outeq: &OutputLabel,
+    ) -> Result<ObservedSeries, ObservationError> {
+        let mut found = false;
         let mut times = Vec::new();
         let mut concs = Vec::new();
         let mut censoring = Vec::new();
 
         for event in &self.events {
             if let Event::Observation(obs) = event {
-                if obs.outeq_index() == Some(outeq) {
+                if obs.outeq() == outeq {
+                    found = true;
                     if let Some(value) = obs.value() {
                         times.push(obs.time());
                         concs.push(value);
@@ -983,7 +1076,14 @@ impl Occasion {
             }
         }
 
-        (times, concs, censoring)
+        if !found {
+            return Err(ObservationError::NoObservations {
+                outeq: outeq.clone(),
+                available: self.output_labels(),
+            });
+        }
+
+        Ok((times, concs, censoring))
     }
 }
 
@@ -1680,6 +1780,56 @@ mod tests {
     }
 
     #[test]
+    fn hash_follows_mutation() {
+        let mut subject = Subject::builder("s1")
+            .bolus(0.0, 100.0, 0)
+            .observation(1.0, 5.0, 0)
+            .build();
+        let before = subject.hash();
+
+        subject.occasions_mut()[0].add_bolus(2.0, 50.0, 0);
+        let after = subject.hash();
+        assert_ne!(before, after);
+        assert_eq!(after, subject.clone().compute_hash());
+
+        for occasion in &mut subject {
+            occasion.add_bolus(3.0, 25.0, 0);
+        }
+        assert_ne!(subject.hash(), after);
+        assert_eq!(subject.hash(), subject.compute_hash());
+    }
+
+    #[test]
+    fn hash_differs_by_censoring_and_error_poly() {
+        let base = || Subject::builder("s1").bolus(0.0, 100.0, 0);
+        let plain = base().observation(1.0, 5.0, 0).build();
+        let censored = base()
+            .censored_observation(1.0, 5.0, 0, Censor::BLOQ)
+            .build();
+        let with_poly = base()
+            .observation_with_error(
+                1.0,
+                5.0,
+                0,
+                ErrorPoly::new(0.1, 0.2, 0.0, 0.0),
+                Censor::None,
+            )
+            .build();
+        let other_poly = base()
+            .observation_with_error(
+                1.0,
+                5.0,
+                0,
+                ErrorPoly::new(0.1, 0.3, 0.0, 0.0),
+                Censor::None,
+            )
+            .build();
+        assert_ne!(plain.hash(), censored.hash());
+        assert_ne!(plain.hash(), with_poly.hash());
+        assert_ne!(with_poly.hash(), other_poly.hash());
+    }
+
+    #[test]
     fn hash_identical_subjects_match() {
         let a = Subject::builder("s1")
             .bolus(0.0, 100.0, 0)
@@ -1748,5 +1898,164 @@ mod tests {
         assert_eq!(count_obs(&subject.occasions()[0]), 1);
         // Occasion 1: last dose = 10, grid at 0,5,10 -> 2 generated + 1 real = 3
         assert_eq!(count_obs(&subject.occasions()[1]), 3);
+    }
+
+    fn sorted_obs_times(occasion: &Occasion) -> Vec<f64> {
+        let mut times: Vec<f64> = occasion
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Observation(o) => Some(o.time()),
+                _ => None,
+            })
+            .collect();
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        times
+    }
+
+    #[test]
+    fn expand_grid_covers_negative_times() {
+        // Dosing history before t = 0 with a trough sample just before the
+        // dose at 0; the grid ends at that last dose + tad.
+        let subject = Subject::builder("s1")
+            .bolus(-24.0, 100.0, 0)
+            .observation(-0.5, 5.0, 0)
+            .bolus(0.0, 100.0, 0)
+            .build();
+        let data = Data::from(subject);
+
+        let expanded = data.expand(0.5, 12.0);
+        let occasion = &expanded.subjects()[0].occasions()[0];
+        let times = sorted_obs_times(occasion);
+
+        assert_eq!(times.first(), Some(&-24.0));
+        assert_eq!(times.last(), Some(&12.0));
+        // -24..=12 in steps of 0.5
+        assert_eq!(times.len(), 73);
+        assert!(times.windows(2).all(|w| w[0] < w[1]), "no duplicate times");
+
+        // -0.5 appears once, and it is the original observation
+        let at_minus_half: Vec<_> = occasion
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Observation(o) if o.time() == -0.5 => Some(o),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(at_minus_half.len(), 1);
+        assert_eq!(at_minus_half[0].value(), Some(5.0));
+
+        assert!(times.contains(&0.0));
+    }
+
+    #[test]
+    fn expand_negative_observation_keeps_grid_point_at_zero() {
+        let subject = Subject::builder("s1")
+            .bolus(0.0, 100.0, 0)
+            .observation(-0.5, 5.0, 0)
+            .build();
+        let data = Data::from(subject);
+
+        let expanded = data.expand(1.0, 2.0);
+        let times = sorted_obs_times(&expanded.subjects()[0].occasions()[0]);
+
+        // Grid starts at the observation at -0.5, then 0 is still added
+        assert_eq!(times, vec![-0.5, 0.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn expand_negative_grid_starts_at_first_event_then_aligns() {
+        let subject = Subject::builder("s1")
+            .bolus(-23.3, 100.0, 0)
+            .bolus(0.0, 100.0, 0)
+            .observation(1.0, 5.0, 0)
+            .build();
+        let data = Data::from(subject);
+
+        let expanded = data.expand(0.5, 1.0);
+        let times = sorted_obs_times(&expanded.subjects()[0].occasions()[0]);
+
+        // First point at the first dose, then the grid continues from -23.0
+        assert_eq!(times[..3], [-23.3, -23.0, -22.5]);
+        for t in times.iter().skip(1) {
+            let k = t / 0.5;
+            assert_eq!(k, k.round(), "{t} is not a multiple of idelta");
+        }
+        assert!(times.contains(&0.0));
+        assert_eq!(times.last(), Some(&1.0));
+    }
+
+    #[test]
+    fn expand_negative_observation_starts_grid_without_extra_point() {
+        // No doses: the grid starts at the first observation and ends at 0 + tad
+        let subject = Subject::builder("s1")
+            .observation(-0.5, 5.0, 0)
+            .observation(12.0, 3.0, 0)
+            .build();
+        let data = Data::from(subject);
+
+        let expanded = data.expand(1.0, 3.0);
+        let times = sorted_obs_times(&expanded.subjects()[0].occasions()[0]);
+
+        assert_eq!(times, vec![-0.5, 0.0, 1.0, 2.0, 3.0, 12.0]);
+    }
+
+    #[test]
+    fn expand_last_time_before_zero() {
+        // An observation is needed so the dataset has an output equation
+        let subject = Subject::builder("s1")
+            .bolus(-10.0, 100.0, 0)
+            .observation(-9.0, 5.0, 0)
+            .build();
+        let data = Data::from(subject);
+
+        let expanded = data.expand(1.0, 2.0);
+        let times = sorted_obs_times(&expanded.subjects()[0].occasions()[0]);
+
+        assert_eq!(times, vec![-10.0, -9.0, -8.0]);
+    }
+
+    /// Observation times after expanding a subject with doses at `first_dose`
+    /// and 0, an observation at 1, `idelta = 0.5` and `tad = 1`.
+    fn expanded_times_with_first_dose(first_dose: f64) -> Vec<f64> {
+        let subject = Subject::builder("s1")
+            .bolus(first_dose, 100.0, 0)
+            .bolus(0.0, 100.0, 0)
+            .observation(1.0, 5.0, 0)
+            .build();
+        let expanded = Data::from(subject).expand(0.5, 1.0);
+        sorted_obs_times(&expanded.subjects()[0].occasions()[0])
+    }
+
+    #[test]
+    fn expand_first_point_keeps_exact_time_when_rounding_up() {
+        // -1.1000004 rounds to -1.1 µs-wise, which would put the first point
+        // after the first dose
+        let times = expanded_times_with_first_dose(-1.1000004);
+        assert_eq!(times[..3], [-1.1000004, -1.0, -0.5]);
+    }
+
+    #[test]
+    fn expand_first_point_keeps_exact_time_when_rounding_down() {
+        // -1.1000006 rounds to -1.100001, which would start the simulation
+        // before the first dose
+        let times = expanded_times_with_first_dose(-1.1000006);
+        assert_eq!(times[..3], [-1.1000006, -1.0, -0.5]);
+    }
+
+    #[test]
+    fn expand_first_point_rounding_onto_grid_multiple() {
+        // Rounds down onto -1.0: the next grid point must still be after the dose
+        let times = expanded_times_with_first_dose(-0.9999996);
+        assert_eq!(times[..3], [-0.9999996, -0.5, 0.0]);
+
+        // Rounds up onto -1.0: -1.0 is after the dose and stays on the grid
+        let times = expanded_times_with_first_dose(-1.0000004);
+        assert_eq!(times[..3], [-1.0000004, -1.0, -0.5]);
+
+        // Exactly on a grid multiple: one point there, no duplicate
+        let times = expanded_times_with_first_dose(-1.0);
+        assert_eq!(times[..3], [-1.0, -0.5, 0.0]);
     }
 }

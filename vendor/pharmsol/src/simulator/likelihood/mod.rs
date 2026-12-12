@@ -106,8 +106,8 @@ use crate::{Data, Equation, PharmsolError, Predictions, Subject};
 /// use pharmsol::prelude::simulator::log_likelihood_batch;
 /// use pharmsol::{ResidualErrorModel, ResidualErrorModels};
 ///
-/// let residual_error = ResidualAssayErrorModels::new()
-///     .add(0, ResidualErrorModel::constant(0.5));
+/// let residual_error = ResidualErrorModels::new()
+///     .add("cp", ResidualErrorModel::constant(0.5));
 ///
 /// let log_liks = log_likelihood_batch(
 ///     &equation,
@@ -133,19 +133,19 @@ pub fn log_likelihood_batch(
         )));
     }
 
+    equation.validate_output_labels(residual_error_models.labels())?;
+
     let score_subject = |subject: &Subject, parameter_row: &[f64]| {
-        let predictions = match equation.estimate_predictions_dense(subject, parameter_row) {
+        let predictions = match equation.predict(subject, parameter_row) {
             Ok(preds) => preds,
             Err(_) => return f64::NEG_INFINITY,
         };
 
-        let obs_pred_pairs = predictions
-            .get_predictions()
-            .into_iter()
-            .filter_map(|pred| {
-                pred.observation()
-                    .map(|obs| (pred.outeq(), obs, pred.prediction()))
-            });
+        let predictions = predictions.get_predictions();
+        let obs_pred_pairs = predictions.iter().filter_map(|pred| {
+            pred.observation()
+                .map(|obs| (pred.outeq(), obs, pred.prediction()))
+        });
 
         residual_error_models.total_log_likelihood(obs_pred_pairs)
     };
@@ -189,7 +189,9 @@ pub fn log_likelihood_batch(
 /// - `residual_error_models`: The residual error models (prediction-based sigma)
 ///
 /// # Returns
-/// The log-likelihood for this subject. Returns `f64::NEG_INFINITY` on simulation error.
+/// The log-likelihood for this subject. Returns `f64::NEG_INFINITY` on simulation error
+/// or when a residual error model names an output the equation does not declare
+/// (use [`log_likelihood_batch`] to get that error back).
 ///
 /// # Example
 /// ```ignore
@@ -208,20 +210,25 @@ pub fn log_likelihood_subject(
     params: &crate::Parameters,
     residual_error_models: &crate::ResidualErrorModels,
 ) -> f64 {
+    if equation
+        .validate_output_labels(residual_error_models.labels())
+        .is_err()
+    {
+        return f64::NEG_INFINITY;
+    }
+
     // Simulate to get predictions
-    let predictions = match equation.estimate_predictions_dense(subject, params.as_slice()) {
+    let predictions = match equation.predict(subject, params.as_slice()) {
         Ok(preds) => preds,
         Err(_) => return f64::NEG_INFINITY,
     };
 
     // Extract (outeq, observation, prediction) tuples and compute log-likelihood
-    let obs_pred_pairs = predictions
-        .get_predictions()
-        .into_iter()
-        .filter_map(|pred| {
-            pred.observation()
-                .map(|obs| (pred.outeq(), obs, pred.prediction()))
-        });
+    let predictions = predictions.get_predictions();
+    let obs_pred_pairs = predictions.iter().filter_map(|pred| {
+        pred.observation()
+            .map(|obs| (pred.outeq(), obs, pred.prediction()))
+    });
 
     residual_error_models.total_log_likelihood(obs_pred_pairs)
 }
@@ -230,7 +237,7 @@ pub fn log_likelihood_subject(
 mod tests {
     use super::*;
     use crate::data::error_model::{AssayErrorModel, ErrorPoly};
-    use crate::data::event::Observation;
+    use crate::data::event::{Observation, OutputLabel};
     use crate::Censor;
 
     #[test]
@@ -240,7 +247,7 @@ mod tests {
             time: 1.0,
             observation: Some(10.0),
             prediction: 10.5,
-            outeq: 0,
+            outeq: OutputLabel::from(0),
             errorpoly: None,
             state: vec![10.5],
             occasion: 0,
@@ -248,7 +255,7 @@ mod tests {
         };
 
         // Create error model with additive error
-        let error_models = crate::AssayErrorModels::empty()
+        let error_models = crate::AssayErrorModels::new()
             .add(
                 0,
                 AssayErrorModel::additive(ErrorPoly::new(0.0, 1.0, 0.0, 0.0), 0.0),
@@ -276,7 +283,7 @@ mod tests {
                 time: 1.0,
                 observation: Some(10.0),
                 prediction: 10.1,
-                outeq: 0,
+                outeq: OutputLabel::from(0),
                 errorpoly: None,
                 state: vec![10.1],
                 occasion: 0,
@@ -286,7 +293,7 @@ mod tests {
                 time: 2.0,
                 observation: Some(8.0),
                 prediction: 8.2,
-                outeq: 0,
+                outeq: OutputLabel::from(0),
                 errorpoly: None,
                 state: vec![8.2],
                 occasion: 0,
@@ -295,7 +302,7 @@ mod tests {
         ];
 
         let subject_predictions = SubjectPredictions::from(predictions);
-        let error_models = crate::AssayErrorModels::empty()
+        let error_models = crate::AssayErrorModels::new()
             .add(
                 0,
                 AssayErrorModel::additive(ErrorPoly::new(0.0, 1.0, 0.0, 0.0), 0.0),
@@ -319,7 +326,7 @@ mod tests {
     #[test]
     fn test_empty_predictions_have_neutral_log_likelihood() {
         let preds = SubjectPredictions::default();
-        let errors = crate::AssayErrorModels::empty();
+        let errors = crate::AssayErrorModels::new();
         assert_eq!(preds.log_likelihood(&errors).unwrap(), 0.0); // log(1) = 0
     }
 
@@ -330,9 +337,7 @@ mod tests {
         preds.add_prediction(obs.to_prediction(1.0, vec![]));
 
         let error_model = AssayErrorModel::additive(ErrorPoly::new(1.0, 0.0, 0.0, 0.0), 0.0);
-        let errors = crate::AssayErrorModels::empty()
-            .add(0, error_model)
-            .unwrap();
+        let errors = crate::AssayErrorModels::new().add(0, error_model).unwrap();
 
         let log_lik = preds.log_likelihood(&errors).unwrap();
         assert!(log_lik.is_finite());

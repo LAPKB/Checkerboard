@@ -1,6 +1,6 @@
 [package]
 name = "checkmate-desktop"
-version = "2.0.4"
+version = "2.0.5"
 description = "Desktop interface for drug-interaction analysis and regimen ranking"
 authors = ["Michael Neely"]
 edition = "2024"
@@ -33,7 +33,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-store = "2"
 tokio = { version = "1", features = ["time"] }
 checkerboard-core = { path = "crates/checkerboard-core" }
-pmcore = "0.27.1"
+pmcore = "=0.30.0"
 faer = "0.24"
 rand = "0.9"
 rand_distr = "0.5"

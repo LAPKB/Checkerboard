@@ -1,12 +1,14 @@
 name: Checkmate CI
 
 on:
+  pull_request:
+    branches: [main, fix/mac-shared-access]
   push:
-    branches: [launcher-checkmate-support]
+    branches: [launcher-checkmate-support, release/desktop-2.0.0]
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Full commit SHA reachable from launcher-checkmate-support
+        description: Full release commit SHA or an integration branch commit
         required: true
         type: string
       windows_x64_only:
@@ -54,12 +56,14 @@ jobs:
       - name: Verify requested source
         if: github.event_name == 'workflow_dispatch'
         run: bash scripts/ci/validate-source.sh "$CHECKMATE_SOURCE_SHA"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - &node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - name: Create private Rust build directories
+      - &homes
+        name: Create private Rust build directories
         id: rust_home
         run: |
           set -euo pipefail
@@ -71,16 +75,20 @@ jobs:
           identity="$(python3 -c 'import os,sys; s=os.lstat(sys.argv[1]); print(f"{s.st_dev}:{s.st_ino}")' "$root")"
           printf 'CARGO_HOME=%s/cargo\nRUSTUP_HOME=%s/rustup\nCARGO_TARGET_DIR=%s/target\nR_LIBS_USER=%s/r-library\n' "$root" "$root" "$root" "$root" >> "$GITHUB_ENV"
           printf 'directory=%s\nidentity=%s\n' "$root" "$identity" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+      - &rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: 1.97.1
           targets: aarch64-apple-darwin
-      - name: Build frontend
+      - &frontend
+        name: Build frontend
         working-directory: desktop
         run: npm ci && npm test && npm exec -- tsc && npm exec -- vite build
-      - name: Validate public verifier inputs
+      - &trust
+        name: Validate public verifier inputs
         run: node scripts/ci/validate-pilot-inputs.mjs
-      - name: Fetch pinned private dependencies with scoped read-only identities
+      - &fetch
+        name: Fetch pinned private dependencies with scoped read-only identities
         env:
           LAPKB_SDK_READ_KEY: ${{ secrets.LAPKB_SDK_READ_KEY }}
           LAPKB_PROTOCOL_READ_KEY: ${{ secrets.LAPKB_PROTOCOL_READ_KEY }}
@@ -263,12 +271,59 @@ jobs:
           PROJ_DATA: ${{ steps.rust_home.outputs.directory }}/native/prefix/share/proj
           PROJ_USER_WRITABLE_DIRECTORY: ${{ steps.rust_home.outputs.directory }}/native/cache/proj
         run: cargo test --workspace --locked --offline --features local-staging --target aarch64-apple-darwin --manifest-path desktop/src-tauri/Cargo.toml
-      - name: Remove this job's Rust directories
+      - &cleanup
+        name: Remove this job's Rust directories
         if: always()
         env:
           RUST_HOME_DIR: ${{ steps.rust_home.outputs.directory }}
           RUST_HOME_IDENTITY: ${{ steps.rust_home.outputs.identity }}
         run: python3 scripts/ci/owned-temp-dir.py cleanup "$RUNNER_TEMP" "$RUST_HOME_DIR" checkmate-rust "$RUST_HOME_IDENTITY"
+
+  desktop-check:
+    name: Frontend, scientific core and PMcore fits
+    if: >-
+      github.event_name == 'pull_request'
+      && github.repository == 'LAPKB/Checkerboard'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    concurrency:
+      group: desktop-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on:
+      group: desktop-macos
+      labels: [self-hosted, macOS, ARM64]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - *node
+      - *homes
+      - *rust
+      - *frontend
+      - *trust
+      - *fetch
+      - name: Run the complete native suite against the runner's pinned R reference
+        working-directory: desktop/src-tauri
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_SSH_COMMAND: /usr/bin/false
+          REFERENCE_ROOT: ${{ vars.LAPKB_CHECKMATE_R_REFERENCE }}
+          PROJ_USER_WRITABLE_DIRECTORY: ${{ steps.rust_home.outputs.directory }}/proj
+        run: |
+          set -euo pipefail
+          : "${REFERENCE_ROOT:?Configure LAPKB_CHECKMATE_R_REFERENCE on the desktop runner}"
+          export R_LIBS_USER="$REFERENCE_ROOT/r-library"
+          share="$REFERENCE_ROOT/native/prefix/share"
+          export UDUNITS2_XML_PATH="$share/udunits/udunits2.xml"
+          export GDAL_DATA="$share/gdal" PROJ_DATA="$share/proj"
+          mkdir -m 700 "$PROJ_USER_WRITABLE_DIRECTORY"
+          Rscript --vanilla -e '
+            library(synergyfinder, lib.loc = Sys.getenv("R_LIBS_USER"))
+            stopifnot(as.character(packageVersion("synergyfinder")) == "3.20.0",
+                      requireNamespace("jsonlite", quietly = TRUE))'
+          cargo test --workspace --locked --offline --features local-staging
+      - *cleanup
 
   containers:
     permissions:
@@ -277,7 +332,9 @@ jobs:
     name: ${{ matrix.target }} build candidate
     if: >-
       github.repository == 'LAPKB/Checkerboard'
-      && github.ref == 'refs/heads/launcher-checkmate-support'
+      && !github.event.deleted
+      && (github.ref == 'refs/heads/launcher-checkmate-support'
+          || (github.ref == 'refs/heads/release/desktop-2.0.0' && (github.event_name == 'push' || inputs.windows_x64_only)))
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on:
       group: ${{ matrix.runner_group }}
@@ -288,7 +345,7 @@ jobs:
       max-parallel: 2
       matrix:
         include: >-
-          ${{ fromJSON(inputs.windows_x64_only &&
+          ${{ fromJSON((github.ref == 'refs/heads/release/desktop-2.0.0' || inputs.windows_x64_only) &&
           '[{"target":"x86_64-pc-windows-msvc","runner_arch":"X64","runner_group":"Default"}]' ||
           '[{"target":"x86_64-pc-windows-msvc","runner_arch":"X64","runner_group":"Default"},
           {"target":"aarch64-pc-windows-msvc","runner_arch":"X64","runner_group":"Default"},
@@ -297,15 +354,39 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ env.CHECKMATE_SOURCE_SHA }}
+          ref: ${{ github.ref == 'refs/heads/release/desktop-2.0.0' && github.sha || env.CHECKMATE_SOURCE_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify requested source
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/launcher-checkmate-support'
         run: bash scripts/ci/validate-source.sh "$CHECKMATE_SOURCE_SHA"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - name: Verify the Windows release source
+        if: github.ref == 'refs/heads/release/desktop-2.0.0'
+        run: |
+          set -euo pipefail
+          test "$CHECKMATE_SOURCE_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse refs/remotes/origin/release/desktop-2.0.0)" = "$GITHUB_SHA"
+      - name: Fetch the signed Windows x64 broker
+        if: github.ref == 'refs/heads/release/desktop-2.0.0'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: LAPKB/Launcher
+          ref: 0c664d0b77d3237e6a29df00edbdf3831cc522f2
+          ssh-key: ${{ secrets.LAPKB_SDK_READ_KEY }}
+          persist-credentials: false
+          path: .windows-broker
+          sparse-checkout: public-staging/x86_64-pc-windows-msvc
+      - name: Pin the broker verification key for the release build
+        if: github.ref == 'refs/heads/release/desktop-2.0.0'
+        run: |
+          set -euo pipefail
+          test -s .windows-broker/public-staging/x86_64-pc-windows-msvc/lapkb-licensing-broker.exe
+          echo "LAPKB_BROKER_PACKAGE_DIR=$GITHUB_WORKSPACE/.windows-broker" >> "$GITHUB_ENV"
+          echo "LAPKB_BROKER_PUBLIC_KEY=BzTUoJJEvRCaz8cxLihyZ7al2eYzVloe3TVG3Ikb7vg=" >> "$GITHUB_ENV"
       - name: Test Windows package parsers without running Windows binaries
         if: contains(matrix.target, 'windows')
         run: node --test scripts/ci/windows-package.test.mjs
@@ -316,13 +397,25 @@ jobs:
           LAPKB_PROTOCOL_READ_KEY: ${{ secrets.LAPKB_PROTOCOL_READ_KEY }}
         run: bash scripts/ci/with-private-ssh-agent.sh bash scripts/ci/build-container-candidate.sh "${{ matrix.target }}"
       - name: Prune superseded candidate artifacts
+        if: github.ref != 'refs/heads/release/desktop-2.0.0'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/prune-superseded-artifacts.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.ref != 'refs/heads/release/desktop-2.0.0'
         with:
           name: checkmate-${{ matrix.target }}-build-candidate
           path: ${{ steps.build.outputs.artifact_dir }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Store the verified Windows release candidate
+        if: github.ref == 'refs/heads/release/desktop-2.0.0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hermes-checkerboard-windows-${{ github.run_attempt }}
+          path: |
+            ${{ steps.build.outputs.artifact_dir }}/*.exe
+            ${{ steps.build.outputs.artifact_dir }}/windows-package.json
           if-no-files-found: error
           retention-days: 7
       - name: Remove this job's artifact directory
