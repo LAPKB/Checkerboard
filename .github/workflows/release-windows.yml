@@ -1,0 +1,13 @@
+name: Publish Windows update on a reviewed release tag
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    uses: LAPKB/desktop-releases/.github/workflows/publish-windows.yml@037893e3e88ffa858dd98d716b5af720c8f7ebbe
