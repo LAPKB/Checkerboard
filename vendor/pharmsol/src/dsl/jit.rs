@@ -8,11 +8,13 @@ use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Linkage, Module};
 
-pub use super::native::CompiledModelFunction;
-use super::native::{
-    CompiledNativeModel, NativeAnalyticalModel, NativeExecutionArtifact, NativeModelInfo,
-    NativeOdeModel, NativeSdeModel,
-};
+pub use super::artifact::CompiledModelFunction;
+use super::artifact::RuntimeExecutionArtifact;
+#[cfg(test)]
+use super::artifact::{estimate_effect_2_callback, estimate_effect_3_callback};
+use super::model::{RuntimeAnalyticalModel, RuntimeOdeModel, RuntimeSdeModel};
+use super::model_info::RuntimeModelInfo;
+use super::runtime::CompiledRuntimeModel;
 use pharmsol_dsl::execution::{
     ExecutionBlock, ExecutionCall, ExecutionExpr, ExecutionExprKind, ExecutionForStmt,
     ExecutionIfStmt, ExecutionLoad, ExecutionModel, ExecutionProgram, ExecutionStateRef,
@@ -21,7 +23,7 @@ use pharmsol_dsl::execution::{
 };
 use pharmsol_dsl::{
     AnalyzedBinaryOp, AnalyzedUnaryOp, ConstValue, Diagnostic, DiagnosticPhase, DiagnosticReport,
-    MathFunction, ModelKind, Span, ValueType, DSL_BACKEND_GENERIC,
+    MathFunction, ModelKind, Span, UtilityFunctions, ValueType, DSL_BACKEND_GENERIC,
 };
 
 mod externs {
@@ -73,16 +75,62 @@ mod externs {
         x.tan()
     }
 
+    pub extern "C" fn tanh_(x: f64) -> f64 {
+        x.tanh()
+    }
+
+    pub extern "C" fn sigmoid_(x: f64, k: f64) -> f64 {
+        pharmsol_dsl::sigmoid(x, k)
+    }
+
+    pub extern "C" fn logit_(p: f64) -> f64 {
+        pharmsol_dsl::logit(p)
+    }
+
+    pub extern "C" fn effect50_(min: f64, max: f64, e50: f64, h: f64, x: f64) -> f64 {
+        pharmsol_dsl::effect50(min, max, e50, h, x)
+    }
+
     pub extern "C" fn pow_(a: f64, b: f64) -> f64 {
         a.powf(b)
     }
 }
 
-pub type JitExecutionArtifact = NativeExecutionArtifact;
-pub type JitOdeModel = NativeOdeModel;
-pub type JitAnalyticalModel = NativeAnalyticalModel;
-pub type JitSdeModel = NativeSdeModel;
-pub type CompiledJitModel = CompiledNativeModel;
+/// Host function a math intrinsic lowers to, or `None` when it is emitted
+/// inline. Its arity is the intrinsic's parameter count.
+fn math_extern(function: MathFunction) -> Option<*const u8> {
+    Some(match function {
+        MathFunction::Abs => externs::abs_ as *const u8,
+        MathFunction::Ceil => externs::ceil_ as *const u8,
+        MathFunction::Exp => externs::exp_ as *const u8,
+        MathFunction::Floor => externs::floor_ as *const u8,
+        MathFunction::Ln | MathFunction::Log => externs::ln_ as *const u8,
+        MathFunction::Log10 => externs::log10_ as *const u8,
+        MathFunction::Log2 => externs::log2_ as *const u8,
+        MathFunction::Pow => externs::pow_ as *const u8,
+        MathFunction::Round => externs::round_ as *const u8,
+        MathFunction::Sin => externs::sin_ as *const u8,
+        MathFunction::Cos => externs::cos_ as *const u8,
+        MathFunction::Tan => externs::tan_ as *const u8,
+        MathFunction::Sqrt => externs::sqrt_ as *const u8,
+        MathFunction::Tanh => externs::tanh_ as *const u8,
+        MathFunction::Sigmoid => externs::sigmoid_ as *const u8,
+        MathFunction::Logit => externs::logit_ as *const u8,
+        MathFunction::Effect50 => externs::effect50_ as *const u8,
+        MathFunction::Max | MathFunction::Min | MathFunction::IfElse => return None,
+    })
+}
+
+fn math_extern_symbol(function: MathFunction) -> String {
+    format!("pm_{}", function.name())
+}
+
+fn math_slot(function: MathFunction) -> usize {
+    MathFunction::ALL
+        .iter()
+        .position(|candidate| *candidate == function)
+        .expect("MathFunction::ALL lists every intrinsic")
+}
 
 /// Error reported while lowering an execution model into native in-process JIT
 /// code.
@@ -156,38 +204,17 @@ impl std::fmt::Debug for JitCompileError {
 
 impl std::error::Error for JitCompileError {}
 
+/// Imported host functions, indexed like `MathFunction::ALL`.
 #[derive(Clone, Copy)]
-struct ExternIds {
-    exp: cranelift_module::FuncId,
-    ln: cranelift_module::FuncId,
-    log10: cranelift_module::FuncId,
-    log2: cranelift_module::FuncId,
-    sqrt: cranelift_module::FuncId,
-    abs: cranelift_module::FuncId,
-    ceil: cranelift_module::FuncId,
-    floor: cranelift_module::FuncId,
-    round: cranelift_module::FuncId,
-    sin: cranelift_module::FuncId,
-    cos: cranelift_module::FuncId,
-    tan: cranelift_module::FuncId,
-    pow: cranelift_module::FuncId,
-}
+struct ExternIds([Option<cranelift_module::FuncId>; MathFunction::ALL.len()]);
 
 #[derive(Clone, Copy)]
-struct ExternRefs {
-    exp: codegen::ir::FuncRef,
-    ln: codegen::ir::FuncRef,
-    log10: codegen::ir::FuncRef,
-    log2: codegen::ir::FuncRef,
-    sqrt: codegen::ir::FuncRef,
-    abs: codegen::ir::FuncRef,
-    ceil: codegen::ir::FuncRef,
-    floor: codegen::ir::FuncRef,
-    round: codegen::ir::FuncRef,
-    sin: codegen::ir::FuncRef,
-    cos: codegen::ir::FuncRef,
-    tan: codegen::ir::FuncRef,
-    pow: codegen::ir::FuncRef,
+struct ExternRefs([Option<codegen::ir::FuncRef>; MathFunction::ALL.len()]);
+
+impl ExternRefs {
+    fn get(&self, function: MathFunction) -> Option<codegen::ir::FuncRef> {
+        self.0[math_slot(function)]
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -199,6 +226,8 @@ struct FunctionArgs {
     routes: Value,
     derived: Value,
     out: Value,
+    estimate_effect_2_callback: Value,
+    estimate_effect_3_callback: Value,
 }
 
 #[derive(Clone, Copy)]
@@ -211,6 +240,8 @@ struct EmitEnv<'a> {
     _ptr_ty: Type,
     args: FunctionArgs,
     externs: ExternRefs,
+    estimate_effect_2_signature: codegen::ir::SigRef,
+    estimate_effect_3_signature: codegen::ir::SigRef,
     locals: &'a BTreeMap<usize, LocalBinding>,
 }
 
@@ -226,7 +257,7 @@ struct LoweredValue {
 /// the model. Most callers should use [`compile_execution_model_to_jit`] instead.
 pub fn compile_execution_artifact(
     model: &ExecutionModel,
-) -> Result<NativeExecutionArtifact, JitCompileError> {
+) -> Result<RuntimeExecutionArtifact, JitCompileError> {
     let mut flag_builder = settings::builder();
     flag_builder
         .set("is_pic", "false")
@@ -242,19 +273,11 @@ pub fn compile_execution_artifact(
         .map_err(|error| JitCompileError::new(error.to_string(), Some(model.span)))?;
 
     let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
-    builder.symbol("pm_exp", externs::exp_ as *const u8);
-    builder.symbol("pm_ln", externs::ln_ as *const u8);
-    builder.symbol("pm_log10", externs::log10_ as *const u8);
-    builder.symbol("pm_log2", externs::log2_ as *const u8);
-    builder.symbol("pm_sqrt", externs::sqrt_ as *const u8);
-    builder.symbol("pm_abs", externs::abs_ as *const u8);
-    builder.symbol("pm_ceil", externs::ceil_ as *const u8);
-    builder.symbol("pm_floor", externs::floor_ as *const u8);
-    builder.symbol("pm_round", externs::round_ as *const u8);
-    builder.symbol("pm_sin", externs::sin_ as *const u8);
-    builder.symbol("pm_cos", externs::cos_ as *const u8);
-    builder.symbol("pm_tan", externs::tan_ as *const u8);
-    builder.symbol("pm_pow", externs::pow_ as *const u8);
+    for function in MathFunction::ALL {
+        if let Some(pointer) = math_extern(function) {
+            builder.symbol(math_extern_symbol(function), pointer);
+        }
+    }
 
     let mut module = JITModule::new(builder);
     let ptr_ty = module.target_config().pointer_type();
@@ -340,7 +363,7 @@ pub fn compile_execution_artifact(
         .finalize_definitions()
         .map_err(|error| JitCompileError::new(error.to_string(), Some(model.span)))?;
 
-    Ok(NativeExecutionArtifact::from_jit_module(
+    Ok(RuntimeExecutionArtifact::from_jit_module(
         model.name.clone(),
         derive.map(|id| function_pointer(&mut module, id)),
         dynamics.map(|id| function_pointer(&mut module, id)),
@@ -355,39 +378,29 @@ pub fn compile_execution_artifact(
 }
 
 fn declare_externs(module: &mut JITModule, span: Span) -> Result<ExternIds, JitCompileError> {
-    let declare_unary = |module: &mut JITModule, symbol: &str| -> Result<_, JitCompileError> {
-        let mut signature = module.make_signature();
-        signature.params.push(AbiParam::new(types::F64));
-        signature.returns.push(AbiParam::new(types::F64));
-        module
-            .declare_function(symbol, Linkage::Import, &signature)
-            .map_err(|error| JitCompileError::new(error.to_string(), Some(span)))
-    };
-    let declare_binary = |module: &mut JITModule, symbol: &str| -> Result<_, JitCompileError> {
-        let mut signature = module.make_signature();
-        signature.params.push(AbiParam::new(types::F64));
-        signature.params.push(AbiParam::new(types::F64));
-        signature.returns.push(AbiParam::new(types::F64));
-        module
-            .declare_function(symbol, Linkage::Import, &signature)
-            .map_err(|error| JitCompileError::new(error.to_string(), Some(span)))
-    };
+    let declare =
+        |module: &mut JITModule, symbol: &str, arity: usize| -> Result<_, JitCompileError> {
+            let mut signature = module.make_signature();
+            for _ in 0..arity {
+                signature.params.push(AbiParam::new(types::F64));
+            }
+            signature.returns.push(AbiParam::new(types::F64));
+            module
+                .declare_function(symbol, Linkage::Import, &signature)
+                .map_err(|error| JitCompileError::new(error.to_string(), Some(span)))
+        };
 
-    Ok(ExternIds {
-        exp: declare_unary(module, "pm_exp")?,
-        ln: declare_unary(module, "pm_ln")?,
-        log10: declare_unary(module, "pm_log10")?,
-        log2: declare_unary(module, "pm_log2")?,
-        sqrt: declare_unary(module, "pm_sqrt")?,
-        abs: declare_unary(module, "pm_abs")?,
-        ceil: declare_unary(module, "pm_ceil")?,
-        floor: declare_unary(module, "pm_floor")?,
-        round: declare_unary(module, "pm_round")?,
-        sin: declare_unary(module, "pm_sin")?,
-        cos: declare_unary(module, "pm_cos")?,
-        tan: declare_unary(module, "pm_tan")?,
-        pow: declare_binary(module, "pm_pow")?,
-    })
+    let mut ids = [None; MathFunction::ALL.len()];
+    for (slot, function) in ids.iter_mut().zip(MathFunction::ALL) {
+        if math_extern(function).is_some() {
+            *slot = Some(declare(
+                module,
+                &math_extern_symbol(function),
+                function.signature().params.len(),
+            )?);
+        }
+    }
+    Ok(ExternIds(ids))
 }
 
 fn compile_role_function(
@@ -452,23 +465,32 @@ fn emit_statement_function(
         routes: params[4],
         derived: params[5],
         out: params[6],
+        estimate_effect_2_callback: params[7],
+        estimate_effect_3_callback: params[8],
     };
 
-    let externs = ExternRefs {
-        exp: module.declare_func_in_func(externs.exp, builder.func),
-        ln: module.declare_func_in_func(externs.ln, builder.func),
-        log10: module.declare_func_in_func(externs.log10, builder.func),
-        log2: module.declare_func_in_func(externs.log2, builder.func),
-        sqrt: module.declare_func_in_func(externs.sqrt, builder.func),
-        abs: module.declare_func_in_func(externs.abs, builder.func),
-        ceil: module.declare_func_in_func(externs.ceil, builder.func),
-        floor: module.declare_func_in_func(externs.floor, builder.func),
-        round: module.declare_func_in_func(externs.round, builder.func),
-        sin: module.declare_func_in_func(externs.sin, builder.func),
-        cos: module.declare_func_in_func(externs.cos, builder.func),
-        tan: module.declare_func_in_func(externs.tan, builder.func),
-        pow: module.declare_func_in_func(externs.pow, builder.func),
+    let estimate_effect_2_signature = {
+        let mut signature = module.make_signature();
+        for _ in 0..5 {
+            signature.params.push(AbiParam::new(types::F64));
+        }
+        signature.returns.push(AbiParam::new(types::F64));
+        builder.func.import_signature(signature)
     };
+    let estimate_effect_3_signature = {
+        let mut signature = module.make_signature();
+        for _ in 0..10 {
+            signature.params.push(AbiParam::new(types::F64));
+        }
+        signature.returns.push(AbiParam::new(types::F64));
+        builder.func.import_signature(signature)
+    };
+
+    let externs = ExternRefs(
+        externs
+            .0
+            .map(|id| id.map(|id| module.declare_func_in_func(id, builder.func))),
+    );
 
     let mut locals = BTreeMap::new();
     for local in &program.locals {
@@ -488,6 +510,8 @@ fn emit_statement_function(
         _ptr_ty: ptr_ty,
         args,
         externs,
+        estimate_effect_2_signature,
+        estimate_effect_3_signature,
         locals: &locals,
     };
     emit_block(&mut builder, &env, &program.body)?;
@@ -505,7 +529,7 @@ fn dense_function_signature(module: &mut JITModule) -> cranelift::codegen::ir::S
     let mut signature = module.make_signature();
     let ptr_ty = module.target_config().pointer_type();
     signature.params.push(AbiParam::new(types::F64));
-    for _ in 0..6 {
+    for _ in 0..8 {
         signature.params.push(AbiParam::new(ptr_ty));
     }
     signature
@@ -899,6 +923,62 @@ fn lower_call(
         ExecutionCall::Math(intrinsic) => {
             lower_math_call(builder, env, *intrinsic, args, target_ty, span)
         }
+        ExecutionCall::Pharmacometric(function) => {
+            lower_pharmacometric_call(builder, env, *function, args, target_ty, span)
+        }
+    }
+}
+
+fn lower_pharmacometric_call(
+    builder: &mut FunctionBuilder<'_>,
+    env: &EmitEnv<'_>,
+    function: UtilityFunctions,
+    args: &[LoweredValue],
+    target_ty: ValueType,
+    span: Span,
+) -> Result<LoweredValue, JitCompileError> {
+    match function {
+        UtilityFunctions::EstimateEffect2 | UtilityFunctions::EstimateEffect3 => {
+            let (expected, signature, callback) = match function {
+                UtilityFunctions::EstimateEffect2 => (
+                    5,
+                    env.estimate_effect_2_signature,
+                    env.args.estimate_effect_2_callback,
+                ),
+                UtilityFunctions::EstimateEffect3 => (
+                    10,
+                    env.estimate_effect_3_signature,
+                    env.args.estimate_effect_3_callback,
+                ),
+            };
+            if args.len() != expected {
+                return Err(JitCompileError::new(
+                    format!(
+                        "{} expects exactly {expected} numeric arguments",
+                        function.name()
+                    ),
+                    Some(span),
+                ));
+            }
+            let call_args = args
+                .iter()
+                .map(|arg| cast_value(builder, *arg, ValueType::Real, span))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(|arg| arg.value)
+                .collect::<Vec<_>>();
+            let call = builder.ins().call_indirect(signature, callback, &call_args);
+            let result = builder.inst_results(call)[0];
+            cast_value(
+                builder,
+                LoweredValue {
+                    value: result,
+                    ty: ValueType::Real,
+                },
+                target_ty,
+                span,
+            )
+        }
     }
 }
 
@@ -957,6 +1037,21 @@ fn lower_math_call(
                 ty: target_ty,
             })
         }
+        MathFunction::IfElse => {
+            let [test, yes, no] = args else {
+                return Err(JitCompileError::new(
+                    "ifelse expects 3 arguments",
+                    Some(span),
+                ));
+            };
+            let test = cast_value(builder, *test, ValueType::Bool, span)?;
+            let yes = cast_value(builder, *yes, target_ty, span)?;
+            let no = cast_value(builder, *no, target_ty, span)?;
+            Ok(LoweredValue {
+                value: builder.ins().select(test.value, yes.value, no.value),
+                ty: target_ty,
+            })
+        }
         MathFunction::Abs if target_ty == ValueType::Int => {
             let value = cast_value(builder, args[0], ValueType::Int, span)?;
             let is_negative = builder
@@ -969,22 +1064,12 @@ fn lower_math_call(
             })
         }
         _ => {
-            let function = match intrinsic {
-                MathFunction::Abs => env.externs.abs,
-                MathFunction::Ceil => env.externs.ceil,
-                MathFunction::Exp => env.externs.exp,
-                MathFunction::Floor => env.externs.floor,
-                MathFunction::Ln | MathFunction::Log => env.externs.ln,
-                MathFunction::Log10 => env.externs.log10,
-                MathFunction::Log2 => env.externs.log2,
-                MathFunction::Pow => env.externs.pow,
-                MathFunction::Round => env.externs.round,
-                MathFunction::Sin => env.externs.sin,
-                MathFunction::Cos => env.externs.cos,
-                MathFunction::Tan => env.externs.tan,
-                MathFunction::Sqrt => env.externs.sqrt,
-                MathFunction::Max | MathFunction::Min => unreachable!(),
-            };
+            let function = env.externs.get(intrinsic).ok_or_else(|| {
+                JitCompileError::new(
+                    format!("`{}` has no host function", intrinsic.name()),
+                    Some(span),
+                )
+            })?;
 
             let mut call_args = Vec::with_capacity(args.len());
             for arg in args {
@@ -1250,7 +1335,7 @@ fn state_address(
 /// lower steps and want the JIT backend directly instead of the higher-level
 /// runtime facade.
 ///
-/// This function requires the `dsl-jit` feature.
+/// This function requires the `dsl` feature.
 ///
 /// ```rust,no_run
 /// use pharmsol::dsl::{
@@ -1280,18 +1365,20 @@ fn state_address(
 /// ```
 pub fn compile_execution_model_to_jit(
     model: &ExecutionModel,
-) -> Result<CompiledJitModel, JitCompileError> {
+) -> Result<CompiledRuntimeModel, JitCompileError> {
     match model.kind {
-        ModelKind::Ode => Ok(CompiledJitModel::Ode(compile_ode_model_to_jit(model)?)),
-        ModelKind::Analytical => Ok(CompiledJitModel::Analytical(
+        ModelKind::Ode => Ok(CompiledRuntimeModel::Ode(compile_ode_model_to_jit(model)?)),
+        ModelKind::Analytical => Ok(CompiledRuntimeModel::Analytical(
             compile_analytical_model_to_jit(model)?,
         )),
-        ModelKind::Sde => Ok(CompiledJitModel::Sde(compile_sde_model_to_jit(model)?)),
+        ModelKind::Sde => Ok(CompiledRuntimeModel::Sde(compile_sde_model_to_jit(model)?)),
     }
 }
 
 /// Compile an ODE execution model to the native in-process JIT backend.
-pub fn compile_ode_model_to_jit(model: &ExecutionModel) -> Result<JitOdeModel, JitCompileError> {
+pub fn compile_ode_model_to_jit(
+    model: &ExecutionModel,
+) -> Result<RuntimeOdeModel, JitCompileError> {
     if model.kind != ModelKind::Ode {
         return Err(JitCompileError::new(
             format!(
@@ -1301,8 +1388,8 @@ pub fn compile_ode_model_to_jit(model: &ExecutionModel) -> Result<JitOdeModel, J
             Some(model.span),
         ));
     }
-    JitOdeModel::new(
-        NativeModelInfo::from_execution_model(model),
+    RuntimeOdeModel::compiled(
+        RuntimeModelInfo::from_execution_model(model),
         compile_execution_artifact(model)?,
     )
     .map_err(|error| JitCompileError::new(error.to_string(), Some(model.span)))
@@ -1311,7 +1398,7 @@ pub fn compile_ode_model_to_jit(model: &ExecutionModel) -> Result<JitOdeModel, J
 /// Compile an analytical execution model to the native in-process JIT backend.
 pub fn compile_analytical_model_to_jit(
     model: &ExecutionModel,
-) -> Result<JitAnalyticalModel, JitCompileError> {
+) -> Result<RuntimeAnalyticalModel, JitCompileError> {
     if model.kind != ModelKind::Analytical {
         return Err(JitCompileError::new(
             format!(
@@ -1321,15 +1408,17 @@ pub fn compile_analytical_model_to_jit(
             Some(model.span),
         ));
     }
-    JitAnalyticalModel::new(
-        NativeModelInfo::from_execution_model(model),
+    RuntimeAnalyticalModel::compiled(
+        RuntimeModelInfo::from_execution_model(model),
         compile_execution_artifact(model)?,
     )
     .map_err(|error| JitCompileError::new(error.to_string(), Some(model.span)))
 }
 
 /// Compile an SDE execution model to the native in-process JIT backend.
-pub fn compile_sde_model_to_jit(model: &ExecutionModel) -> Result<JitSdeModel, JitCompileError> {
+pub fn compile_sde_model_to_jit(
+    model: &ExecutionModel,
+) -> Result<RuntimeSdeModel, JitCompileError> {
     if model.kind != ModelKind::Sde {
         return Err(JitCompileError::new(
             format!(
@@ -1339,8 +1428,8 @@ pub fn compile_sde_model_to_jit(model: &ExecutionModel) -> Result<JitSdeModel, J
             Some(model.span),
         ));
     }
-    JitSdeModel::new(
-        NativeModelInfo::from_execution_model(model),
+    RuntimeSdeModel::compiled(
+        RuntimeModelInfo::from_execution_model(model),
         compile_execution_artifact(model)?,
     )
     .map_err(|error| JitCompileError::new(error.to_string(), Some(model.span)))
@@ -1407,11 +1496,9 @@ params = ka, ke, v
 states = depot, central
 outputs = cp
 
-bolus(oral) -> depot
-infusion(iv) -> central
 
-dx(depot) = -ka * depot
-dx(central) = ka * depot - ke * central
+dx(depot) = bolus(oral) - ka * depot
+dx(central) = infusion(iv) + ka * depot - ke * central
 
 out(cp) = central / v ~ continuous()
 "#;
@@ -1478,7 +1565,7 @@ out(cp) = central / v ~ continuous()
         )
         .expect("valid named parameters");
         let jit_predictions = jit
-            .estimate_predictions(&jit_subject, &support)
+            .predict(&jit_subject, &support)
             .expect("jit predictions");
 
         let reference = ODE::new(
@@ -1501,7 +1588,7 @@ out(cp) = central / v ~ continuous()
         .with_solver(OdeSolver::ExplicitRk(ExplicitRkTableau::Tsit45));
 
         let reference_predictions = reference
-            .estimate_predictions(&reference_subject, &support)
+            .predict(&reference_subject, &support)
             .expect("reference ode predictions");
 
         for (jit_pred, reference_pred) in jit_predictions
@@ -1527,11 +1614,9 @@ params = ke, v, tlag
 states = central
 outputs = cp
 
-bolus(input_1) -> central
-infusion(input_1) -> central
-lag(input_1) = tlag
+lag(1) = tlag
 
-dx(central) = -ke * central
+dx(central) = bolus(1) + infusion(1) - ke * central
 
 out(cp) = central / v ~ continuous()
 "#;
@@ -1547,16 +1632,14 @@ out(cp) = central / v ~ continuous()
             .info()
             .routes
             .iter()
-            .find(|route| {
-                route.name == "input_1" && route.kind == Some(pharmsol_dsl::RouteKind::Bolus)
-            })
+            .find(|route| route.name == "1" && route.kind == Some(pharmsol_dsl::RouteKind::Bolus))
             .expect("bolus route");
         let infusion_route = jit
             .info()
             .routes
             .iter()
             .find(|route| {
-                route.name == "input_1" && route.kind == Some(pharmsol_dsl::RouteKind::Infusion)
+                route.name == "1" && route.kind == Some(pharmsol_dsl::RouteKind::Infusion)
             })
             .expect("infusion route");
         assert_eq!(bolus_route.index, 0);
@@ -1564,8 +1647,8 @@ out(cp) = central / v ~ continuous()
         assert!(bolus_route.has_lag);
 
         let jit_subject = Subject::builder("ode")
-            .bolus(0.0, 500.0, "input_1")
-            .infusion(1.0, 100.0, "input_1", 2.0)
+            .bolus(0.0, 500.0, "1")
+            .infusion(1.0, 100.0, "1", 2.0)
             .observation(0.5, 0.0, "cp")
             .observation(1.0, 0.0, "cp")
             .observation(2.0, 0.0, "cp")
@@ -1589,7 +1672,7 @@ out(cp) = central / v ~ continuous()
         )
         .expect("valid named parameters");
         let jit_predictions = jit
-            .estimate_predictions(&jit_subject, &support)
+            .predict(&jit_subject, &support)
             .expect("jit predictions");
 
         let reference = ODE::new(
@@ -1609,7 +1692,7 @@ out(cp) = central / v ~ continuous()
         .with_solver(OdeSolver::ExplicitRk(ExplicitRkTableau::Tsit45));
 
         let reference_predictions = reference
-            .estimate_predictions(&reference_subject, &support)
+            .predict(&reference_subject, &support)
             .expect("reference ode predictions");
 
         for (jit_pred, reference_pred) in jit_predictions
@@ -1635,11 +1718,9 @@ params = ke, v, tlag
 states = central
 outputs = cp
 
-bolus(input_1) -> central
-infusion(input_1) -> central
-lag(input_1) = tlag
+lag(1) = tlag
 
-dx(central) = -ke * central
+dx(central) = bolus(1) + infusion(1) - ke * central
 
 out(cp) = central / v ~ continuous()
 "#;
@@ -1651,11 +1732,11 @@ model shared_label_canonical {
     parameters { ke, v, tlag }
     states { central }
     routes {
-        bolus input_1 -> central { lag = tlag },
-        infusion input_1 -> central
+        bolus 1 -> central { lag = tlag },
+        infusion 1 -> central
     }
     dynamics {
-        ddt(central) = -ke * central + rate(input_1)
+        ddt(central) = -ke * central + rate(1)
     }
     outputs {
         cp = central / v
@@ -1686,8 +1767,8 @@ model shared_label_canonical {
         .with_solver(OdeSolver::ExplicitRk(ExplicitRkTableau::Tsit45));
 
         let subject = Subject::builder("ode")
-            .bolus(0.0, 500.0, "input_1")
-            .infusion(1.0, 100.0, "input_1", 2.0)
+            .bolus(0.0, 500.0, "1")
+            .infusion(1.0, 100.0, "1", 2.0)
             .observation(0.5, 0.0, "cp")
             .observation(1.0, 0.0, "cp")
             .observation(2.0, 0.0, "cp")
@@ -1701,10 +1782,10 @@ model shared_label_canonical {
         .expect("valid named parameters");
 
         let authoring_predictions = authoring_jit
-            .estimate_predictions(&subject, &support)
+            .predict(&subject, &support)
             .expect("authoring jit predictions");
         let canonical_predictions = canonical_jit
-            .estimate_predictions(&subject, &support)
+            .predict(&subject, &support)
             .expect("canonical jit predictions");
 
         for (authoring_pred, canonical_pred) in authoring_predictions
@@ -1730,13 +1811,10 @@ params = ka, kp, ke, v
 states = gut, peripheral, central
 outputs = cp
 
-bolus(input_1) -> gut
-infusion(input_2) -> peripheral
-infusion(input_1) -> central
 
-ddt(gut) = -ka * gut
-ddt(peripheral) = -kp * peripheral
-ddt(central) = -ke * central
+ddt(gut) = bolus(1) - ka * gut
+ddt(peripheral) = infusion(2) - kp * peripheral
+ddt(central) = infusion(1) - ke * central
 
 out(cp) = central / v ~ continuous()
 "#;
@@ -1752,25 +1830,23 @@ out(cp) = central / v ~ continuous()
         let bolus = info
             .routes
             .iter()
-            .find(|route| {
-                route.name == "input_1" && route.kind == Some(pharmsol_dsl::RouteKind::Bolus)
-            })
-            .expect("input_1 bolus route");
+            .find(|route| route.name == "1" && route.kind == Some(pharmsol_dsl::RouteKind::Bolus))
+            .expect("1 bolus route");
         let infusion = info
             .routes
             .iter()
             .find(|route| {
-                route.name == "input_1" && route.kind == Some(pharmsol_dsl::RouteKind::Infusion)
+                route.name == "1" && route.kind == Some(pharmsol_dsl::RouteKind::Infusion)
             })
-            .expect("input_1 infusion route");
+            .expect("1 infusion route");
         assert_eq!(bolus.index, 0);
         assert_eq!(bolus.destination_name, "gut");
         assert_eq!(infusion.index, 1);
         assert_eq!(infusion.destination_name, "central");
 
         let jit_subject = Subject::builder("ode")
-            .bolus(0.0, 500.0, "input_1")
-            .infusion(0.0, 100.0, "input_1", 2.0)
+            .bolus(0.0, 500.0, "1")
+            .infusion(0.0, 100.0, "1", 2.0)
             .observation(0.5, 0.0, "cp")
             .observation(1.0, 0.0, "cp")
             .observation(2.0, 0.0, "cp")
@@ -1778,10 +1854,10 @@ out(cp) = central / v ~ continuous()
             .observation(4.0, 0.0, "cp")
             .build();
 
-        // The reference uses infusion ordinal 1 for `input_1` (its declared
-        // slot) and infusion ordinal 0 for `input_2`; if the runtime resolved
-        // the `input_1` infusion by a colliding numeric index it would land
-        // in `peripheral` (input_2's destination) and the predictions would
+        // The reference uses infusion ordinal 1 for `1` (its declared
+        // slot) and infusion ordinal 0 for `2`; if the runtime resolved
+        // the `1` infusion by a colliding numeric index it would land
+        // in `peripheral` (route `2`'s destination) and the predictions would
         // diverge.
         let reference_subject = Subject::builder("ode")
             .bolus(0.0, 500.0, 0)
@@ -1799,7 +1875,7 @@ out(cp) = central / v ~ continuous()
         )
         .expect("valid named parameters");
         let jit_predictions = jit
-            .estimate_predictions(&jit_subject, &support)
+            .predict(&jit_subject, &support)
             .expect("jit predictions");
 
         let reference = ODE::new(
@@ -1821,7 +1897,7 @@ out(cp) = central / v ~ continuous()
         .with_solver(OdeSolver::ExplicitRk(ExplicitRkTableau::Tsit45));
 
         let reference_predictions = reference
-            .estimate_predictions(&reference_subject, &support)
+            .predict(&reference_subject, &support)
             .expect("reference ode predictions");
 
         for (jit_pred, reference_pred) in jit_predictions
@@ -1847,11 +1923,9 @@ params = ka, ke, v
 states = gut, central
 outputs = cp
 
-bolus(oral) -> gut
-infusion(iv) -> central
 
-ddt(gut) = -ka * gut
-ddt(central) = -ke * central
+ddt(gut) = bolus(oral) - ka * gut
+ddt(central) = infusion(iv) - ke * central
 
 out(cp) = central / v ~ continuous()
 "#;
@@ -1877,7 +1951,7 @@ out(cp) = central / v ~ continuous()
             .observation(1.0, 0.0, "cp")
             .build();
         let err = jit
-            .estimate_predictions(&wrong_infusion, &support)
+            .predict(&wrong_infusion, &support)
             .expect_err("infusion of bolus-only label must fail");
         assert!(
             matches!(err, crate::PharmsolError::UnsupportedInputRouteKind { .. }),
@@ -1890,7 +1964,7 @@ out(cp) = central / v ~ continuous()
             .observation(1.0, 0.0, "cp")
             .build();
         let err = jit
-            .estimate_predictions(&wrong_bolus, &support)
+            .predict(&wrong_bolus, &support)
             .expect_err("bolus of infusion-only label must fail");
         assert!(
             matches!(err, crate::PharmsolError::UnsupportedInputRouteKind { .. }),
@@ -1903,7 +1977,7 @@ out(cp) = central / v ~ continuous()
             .observation(1.0, 0.0, "cp")
             .build();
         let err = jit
-            .estimate_predictions(&unknown, &support)
+            .predict(&unknown, &support)
             .expect_err("unknown label must fail");
         assert!(
             matches!(err, crate::PharmsolError::UnknownInputLabel { .. }),
@@ -1912,18 +1986,17 @@ out(cp) = central / v ~ continuous()
     }
 
     #[test]
-    fn native_resolution_matches_bare_numeric_aliases() {
+    fn route_resolution_matches_numeric_labels_exactly() {
         let source = r#"
-name = numeric_alias
+name = numeric_labels
 kind = ode
 
 params = ke, v
 states = central
 outputs = cp
 
-infusion(input_1) -> central
 
-ddt(central) = -ke * central
+ddt(central) = infusion(1) - ke * central
 
 out(cp) = central / v ~ continuous()
 "#;
@@ -1940,26 +2013,29 @@ out(cp) = central / v ~ continuous()
         )
         .expect("valid named parameters");
 
-        // A bare numeric label resolves through the `input_<n>` alias.
+        // The numeric label `1` resolves to the route declared as `1`.
         let numeric_subject = Subject::builder("ode")
             .infusion(0.0, 100.0, 1, 2.0)
             .observation(1.0, 0.0, "cp")
             .build();
-        jit.estimate_predictions(&numeric_subject, &support)
-            .expect("bare numeric alias must resolve");
+        jit.predict(&numeric_subject, &support)
+            .expect("declared numeric label must resolve");
 
-        // A bare numeric label without a declared alias never resolves.
-        let missing_subject = Subject::builder("ode")
-            .infusion(0.0, 100.0, 9, 2.0)
-            .observation(1.0, 0.0, "cp")
-            .build();
-        let err = jit
-            .estimate_predictions(&missing_subject, &support)
-            .expect_err("undeclared numeric alias must fail");
-        assert!(
-            matches!(err, crate::PharmsolError::UnknownInputLabel { .. }),
-            "unexpected error: {err:?}"
-        );
+        // Undeclared labels never resolve: not by position, and `input_1`
+        // is not an alias of `1`.
+        for label in ["0", "9", "01", "input_1"] {
+            let missing_subject = Subject::builder("ode")
+                .infusion(0.0, 100.0, label, 2.0)
+                .observation(1.0, 0.0, "cp")
+                .build();
+            let err = jit
+                .predict(&missing_subject, &support)
+                .expect_err("undeclared label must fail");
+            assert!(
+                matches!(err, crate::PharmsolError::UnknownInputLabel { .. }),
+                "unexpected error for `{label}`: {err:?}"
+            );
+        }
     }
 
     #[test]
@@ -1975,9 +2051,8 @@ params = ke, v
 states = central
 outputs = cp
 
-bolus(input_0) -> central
 
-ddt(central) = -ke * central
+ddt(central) = bolus(0) - ke * central
 
 out(cp) = central / v ~ continuous()
 "#;
@@ -1991,8 +2066,8 @@ out(cp) = central / v ~ continuous()
 
         let ulp = 12.0f64.next_up() - 12.0;
         let subject = Subject::builder("dense_grid_near_event")
-            .bolus(0.0, 200.0, "input_0")
-            .bolus(12.0, 100.0, "input_0")
+            .bolus(0.0, 200.0, "0")
+            .bolus(12.0, 100.0, "0")
             .missing_observation(0.0, "cp")
             .missing_observation(12.0 - 16.0 * ulp, "cp")
             .missing_observation(12.0 + 16.0 * ulp, "cp")
@@ -2005,7 +2080,7 @@ out(cp) = central / v ~ continuous()
         .expect("valid named parameters");
 
         let predictions = jit
-            .estimate_predictions(&subject, &support)
+            .predict(&subject, &support)
             .expect("jit dense grid near event should simulate");
         assert_eq!(predictions.predictions().len(), 4);
     }
@@ -2042,6 +2117,8 @@ out(cp) = central / v ~ continuous()
                 routes.as_ptr(),
                 derived.as_ptr(),
                 derived.as_mut_ptr(),
+                estimate_effect_2_callback,
+                estimate_effect_3_callback,
             );
             artifact.dynamics.expect("dynamics function present")(
                 0.0,
@@ -2051,6 +2128,8 @@ out(cp) = central / v ~ continuous()
                 routes.as_ptr(),
                 derived.as_ptr(),
                 dx.as_mut_ptr(),
+                estimate_effect_2_callback,
+                estimate_effect_3_callback,
             );
             (artifact.outputs)(
                 0.0,
@@ -2060,6 +2139,8 @@ out(cp) = central / v ~ continuous()
                 routes.as_ptr(),
                 derived.as_ptr(),
                 out.as_mut_ptr(),
+                estimate_effect_2_callback,
+                estimate_effect_3_callback,
             );
         }
 
@@ -2144,7 +2225,7 @@ out(cp) = central / v ~ continuous()
         )
         .expect("valid named parameters");
         let jit_predictions = jit
-            .estimate_predictions(&jit_subject, &support)
+            .predict(&jit_subject, &support)
             .expect("jit predictions");
 
         let reference = ODE::new(
@@ -2189,7 +2270,7 @@ out(cp) = central / v ~ continuous()
         .with_solver(OdeSolver::ExplicitRk(ExplicitRkTableau::Tsit45));
 
         let reference_predictions = reference
-            .estimate_predictions(&reference_subject, &support)
+            .predict(&reference_subject, &support)
             .expect("reference ode predictions");
 
         for (jit_pred, reference_pred) in jit_predictions
@@ -2246,7 +2327,7 @@ out(cp) = central / v ~ continuous()
         let support = Parameters::with_model(&jit, [("ka", 1.0), ("ke", 0.15), ("v", 25.0)])
             .expect("valid named parameters");
         let jit_predictions = jit
-            .estimate_predictions(&jit_subject, &support)
+            .predict(&jit_subject, &support)
             .expect("jit analytical predictions");
 
         let reference = equation::Analytical::new(
@@ -2264,7 +2345,7 @@ out(cp) = central / v ~ continuous()
         .with_nout(1);
 
         let reference_predictions = reference
-            .estimate_predictions(&reference_subject, &support)
+            .predict(&reference_subject, &support)
             .expect("reference analytical predictions");
 
         for (jit_pred, reference_pred) in jit_predictions
@@ -2326,7 +2407,7 @@ model analytical_mixed {
         let jit_support = Parameters::with_model(&jit, [("ka", 1.0), ("v", 25.0), ("ke0", 0.15)])
             .expect("valid named parameters");
         let jit_predictions = jit
-            .estimate_predictions(&jit_subject, &jit_support)
+            .predict(&jit_subject, &jit_support)
             .expect("jit analytical predictions");
 
         let reference = equation::Analytical::new(
@@ -2345,7 +2426,7 @@ model analytical_mixed {
 
         let reference_support = crate::parameters::dense(vec![1.0, 0.15, 25.0]);
         let reference_predictions = reference
-            .estimate_predictions(&reference_subject, &reference_support)
+            .predict(&reference_subject, &reference_support)
             .expect("reference analytical predictions");
 
         for (jit_pred, reference_pred) in jit_predictions
@@ -2359,6 +2440,85 @@ model analytical_mixed {
                 max_relative = 1e-4
             );
         }
+    }
+
+    #[test]
+    fn jit_and_native_sde_particle_filters_agree() {
+        use crate::{AssayErrorModel, AssayErrorModels, ErrorPoly};
+
+        let model = load_corpus_model("vanco_sde");
+        let jit = compile_sde_model_to_jit(&model)
+            .expect("compile jit sde model")
+            .with_particles(64);
+        let native = SDE::new(
+            |x, p, _t, dx, _rateiv, _cov| {
+                let ka = p[0];
+                let ke0 = p[1];
+                let kcp = p[2];
+                let kpc = p[3];
+                dx[0] = -ka * x[0];
+                dx[1] = ka * x[0] - (x[3] + kcp) * x[1] + kpc * x[2];
+                dx[2] = kcp * x[1] - kpc * x[2];
+                dx[3] = -x[3] + ke0;
+            },
+            |p, sigma| {
+                sigma.fill(0.0);
+                sigma[3] = p[5];
+            },
+            |_p, _t, _cov| std::collections::HashMap::new(),
+            |_p, _t, _cov| std::collections::HashMap::new(),
+            |p, _t, _cov, x| {
+                x[3] = p[1];
+            },
+            |x, p, t, cov, y| {
+                let wt: f64 = cov
+                    .get_covariate("wt")
+                    .map(|values| values.interpolate(t).unwrap())
+                    .unwrap();
+                y[0] = x[1] / (p[4] * wt);
+            },
+            64,
+        )
+        .with_nstates(4)
+        .with_ndrugs(1)
+        .with_nout(1)
+        .with_metadata(
+            equation::metadata::new("vanco_sde")
+                .kind(equation::ModelKind::Sde)
+                .parameters(["ka", "ke0", "kcp", "kpc", "vol", "ske"])
+                .covariates([equation::Covariate::locf("wt")])
+                .states(["depot", "central", "peripheral", "ke_latent"])
+                .outputs(["cp"])
+                .route(equation::Route::bolus("oral").to_state("depot"))
+                .particles(64),
+        )
+        .expect("native metadata validates");
+
+        // One subject for both, so both draw the same random streams.
+        let subject = Subject::builder("sde")
+            .covariate("wt", 0.0, 70.0)
+            .bolus(0.0, 80.0, "oral")
+            .observation(0.5, 0.04, "cp")
+            .observation(1.0, 0.05, "cp")
+            .observation(2.0, 0.045, "cp")
+            .observation(4.0, 0.03, "cp")
+            .build();
+        let error_models = AssayErrorModels::new()
+            .add(
+                "cp",
+                AssayErrorModel::additive(ErrorPoly::new(0.01, 0.0, 0.0, 0.0), 0.0),
+            )
+            .unwrap();
+        let support = [1.1, 0.2, 0.12, 0.08, 15.0, 0.3];
+
+        let jit_ll = jit
+            .log_likelihood(&subject, &support, &error_models)
+            .expect("jit particle filter");
+        let native_ll = native
+            .log_likelihood(&subject, &support, &error_models)
+            .expect("native particle filter");
+        assert!(jit_ll.is_finite());
+        assert_relative_eq!(jit_ll, native_ll, max_relative = 1e-6);
     }
 
     #[test]
@@ -2416,7 +2576,7 @@ model analytical_mixed {
         )
         .expect("valid named parameters");
         let jit_predictions = jit
-            .estimate_predictions(&jit_subject, &support)
+            .predict(&jit_subject, &support)
             .expect("jit sde predictions");
 
         let reference = SDE::new(
@@ -2453,7 +2613,7 @@ model analytical_mixed {
         .with_nout(1);
 
         let reference_predictions = reference
-            .estimate_predictions(&reference_subject, &support)
+            .predict(&reference_subject, &support)
             .expect("reference sde predictions");
 
         for (jit_pred, reference_pred) in jit_predictions

@@ -36,6 +36,9 @@
 //! - **Exponential**: σ for log-transformed data
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use crate::data::event::OutputLabel;
 
 /// Residual error model for parametric estimation algorithms.
 ///
@@ -334,42 +337,52 @@ impl ResidualErrorModel {
     }
 }
 
-/// Collection of residual error models for multiple output equations
+/// Collection of residual error models, keyed by output label.
 ///
-/// This mirrors [`crate::ErrorModels`] but for parametric algorithms.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// This mirrors [`crate::AssayErrorModels`] but for parametric algorithms.
+///
+/// Labels match an equation's declared output names exactly: `"1"` matches an
+/// output declared as `1`, never a position. Equations without metadata
+/// declare no output names; their outputs are labeled by position (`"0"`,
+/// `"1"`, ...), like the observation labels resolved against them.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(transparent)]
 pub struct ResidualErrorModels {
-    models: Vec<ResidualErrorModel>,
+    models: BTreeMap<OutputLabel, ResidualErrorModel>,
 }
 
 impl ResidualErrorModels {
     /// Create an empty collection
     pub fn new() -> Self {
-        Self { models: vec![] }
+        Self::default()
     }
 
-    /// Add an error model for a specific output equation
-    pub fn add(mut self, outeq: usize, model: ResidualErrorModel) -> Self {
-        if outeq >= self.models.len() {
-            self.models.resize(outeq + 1, ResidualErrorModel::default());
-        }
-        self.models[outeq] = model;
+    /// Add an error model for an output label.
+    ///
+    /// Adding a second model for the same label replaces the first.
+    pub fn add(mut self, outeq: impl ToString, model: ResidualErrorModel) -> Self {
+        self.models.insert(OutputLabel::new(outeq), model);
         self
     }
 
-    /// Get the error model for a specific output equation
-    pub fn get(&self, outeq: usize) -> Option<&ResidualErrorModel> {
-        self.models.get(outeq)
+    /// Get the error model for an output label
+    pub fn get(&self, outeq: impl ToString) -> Option<&ResidualErrorModel> {
+        self.models.get(outeq.to_string().as_str())
     }
 
-    /// Get a mutable reference to the error model for a specific output equation
-    pub fn get_mut(&mut self, outeq: usize) -> Option<&mut ResidualErrorModel> {
-        self.models.get_mut(outeq)
+    /// Get a mutable reference to the error model for an output label
+    pub fn get_mut(&mut self, outeq: impl ToString) -> Option<&mut ResidualErrorModel> {
+        self.models.get_mut(outeq.to_string().as_str())
     }
 
-    /// Compute sigma for a specific output equation and prediction
-    pub fn sigma(&self, outeq: usize, prediction: f64) -> Option<f64> {
-        self.models.get(outeq).map(|m| m.sigma(prediction))
+    /// Whether an error model was added for this output label
+    pub fn contains(&self, outeq: impl ToString) -> bool {
+        self.models.contains_key(outeq.to_string().as_str())
+    }
+
+    /// Compute sigma for an output label and prediction
+    pub fn sigma(&self, outeq: impl ToString, prediction: f64) -> Option<f64> {
+        self.get(outeq).map(|m| m.sigma(prediction))
     }
 
     /// Number of error models
@@ -382,42 +395,57 @@ impl ResidualErrorModels {
         self.models.is_empty()
     }
 
-    /// Iterate over (outeq, model) pairs
-    pub fn iter(&self) -> impl Iterator<Item = (usize, &ResidualErrorModel)> {
-        self.models.iter().enumerate()
+    /// Iterate over `(label, model)` pairs, in label order
+    pub fn iter(&self) -> impl Iterator<Item = (&OutputLabel, &ResidualErrorModel)> {
+        self.models.iter()
+    }
+
+    /// Iterate mutably over `(label, model)` pairs, in label order
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&OutputLabel, &mut ResidualErrorModel)> {
+        self.models.iter_mut()
+    }
+
+    /// Iterate over the output labels that have an error model
+    pub fn labels(&self) -> impl Iterator<Item = &OutputLabel> {
+        self.models.keys()
     }
 
     /// Compute log-likelihood for a single observation given its prediction
     ///
     /// # Arguments
-    /// * `outeq` - Output equation index
+    /// * `outeq` - Output label
     /// * `observation` - The observed value (y)
     /// * `prediction` - The model prediction (f)
     ///
     /// # Returns
-    /// The log-likelihood contribution, or None if outeq is invalid.
-    pub fn log_likelihood(&self, outeq: usize, observation: f64, prediction: f64) -> Option<f64> {
-        self.models
-            .get(outeq)
+    /// The log-likelihood contribution, or None if no model exists for `outeq`.
+    pub fn log_likelihood(
+        &self,
+        outeq: impl ToString,
+        observation: f64,
+        prediction: f64,
+    ) -> Option<f64> {
+        self.get(outeq)
             .map(|m| m.log_likelihood(observation, prediction))
     }
 
     /// Compute total log-likelihood for multiple observation-prediction pairs
     ///
     /// # Arguments
-    /// * `obs_pred_pairs` - Iterator of (outeq, observation, prediction) tuples
+    /// * `obs_pred_pairs` - Iterator of (output label, observation, prediction) tuples
     ///
     /// # Returns
     /// The sum of log-likelihood contributions. Returns `f64::NEG_INFINITY` if any
-    /// outeq is invalid.
-    pub fn total_log_likelihood<I>(&self, obs_pred_pairs: I) -> f64
+    /// output label has no model.
+    pub fn total_log_likelihood<I, L>(&self, obs_pred_pairs: I) -> f64
     where
-        I: IntoIterator<Item = (usize, f64, f64)>,
+        I: IntoIterator<Item = (L, f64, f64)>,
+        L: AsRef<str>,
     {
         let mut total = 0.0;
         for (outeq, obs, pred) in obs_pred_pairs {
-            match self.log_likelihood(outeq, obs, pred) {
-                Some(ll) => total += ll,
+            match self.models.get(outeq.as_ref()) {
+                Some(model) => total += model.log_likelihood(obs, pred),
                 None => return f64::NEG_INFINITY,
             }
         }
@@ -426,22 +454,12 @@ impl ResidualErrorModels {
 
     /// Update all models with a new sigma estimate
     pub fn update_sigma(&mut self, new_sigma: f64) {
-        for model in &mut self.models {
+        for model in self.models.values_mut() {
             *model = model.with_updated_sigma(new_sigma);
         }
     }
 }
 
-/// Convert from [`ErrorModels`] to [`ResidualErrorModels`]
-///
-/// This allows backward compatibility when users have existing `ErrorModels`
-/// configurations that need to be used with parametric algorithms.
-///
-/// # Conversion Mapping
-///
-/// | pharmsol ErrorModel | ResidualErrorModel |
-/// |---------------------|-------------------|
-/// | `Additive { lambda, .. }` | `Constant { a: lambda }` |
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,13 +525,35 @@ mod tests {
     #[test]
     fn test_residual_error_models_collection() {
         let models = ResidualErrorModels::new()
-            .add(0, ResidualErrorModel::constant(0.5))
-            .add(1, ResidualErrorModel::proportional(0.1));
-
+            .add("cp", ResidualErrorModel::constant(0.5))
+            .add("effect", ResidualErrorModel::proportional(0.1));
         assert_eq!(models.len(), 2);
-        assert!(models.get(0).unwrap().is_constant());
-        assert!(models.get(1).unwrap().is_proportional());
-        assert!((models.sigma(0, 100.0).unwrap() - 0.5).abs() < 1e-10);
-        assert!((models.sigma(1, 100.0).unwrap() - 10.0).abs() < 1e-10);
+        assert!(models.get("cp").unwrap().is_constant());
+        assert!(models.get("effect").unwrap().is_proportional());
+        assert!((models.sigma("cp", 100.0).unwrap() - 0.5).abs() < 1e-10);
+        assert!((models.sigma("effect", 100.0).unwrap() - 10.0).abs() < 1e-10);
+        assert!(models.sigma("missing", 100.0).is_none());
+    }
+
+    #[test]
+    fn test_residual_error_models_total_log_likelihood_by_label() {
+        let models = ResidualErrorModels::new().add("cp", ResidualErrorModel::constant(1.0));
+        let expected = models.log_likelihood("cp", 1.0, 0.0).unwrap() * 2.0;
+        let total = models.total_log_likelihood([("cp", 1.0, 0.0), ("cp", 1.0, 0.0)]);
+        assert!((total - expected).abs() < 1e-12);
+        assert_eq!(
+            models.total_log_likelihood([("effect", 1.0, 0.0)]),
+            f64::NEG_INFINITY
+        );
+    }
+
+    #[test]
+    fn test_residual_error_models_update_sigma() {
+        let mut models = ResidualErrorModels::new()
+            .add("cp", ResidualErrorModel::constant(0.5))
+            .add("effect", ResidualErrorModel::proportional(0.1));
+        models.update_sigma(2.0);
+        assert_eq!(models.get("cp").unwrap().primary_parameter(), 2.0);
+        assert_eq!(models.get("effect").unwrap().primary_parameter(), 2.0);
     }
 }

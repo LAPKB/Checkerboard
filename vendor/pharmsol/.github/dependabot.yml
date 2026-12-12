@@ -4,6 +4,13 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      cranelift:
+        patterns:
+          - "cranelift*"
+      diffsol:
+        patterns:
+          - "diffsol*"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

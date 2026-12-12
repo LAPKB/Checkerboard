@@ -33,8 +33,8 @@ fn subject_for_shared_input() -> Subject {
 
 fn subject_for_shared_label() -> Subject {
     Subject::builder("macro-shared-label")
-        .bolus(0.0, 500.0, "input_1")
-        .infusion(1.0, 100.0, "input_1", 2.0)
+        .bolus(0.0, 500.0, "1")
+        .infusion(1.0, 100.0, "1", 2.0)
         .missing_observation(0.5, "cp")
         .missing_observation(1.0, "cp")
         .missing_observation(2.0, "cp")
@@ -68,11 +68,9 @@ fn injected_macro_ode() -> equation::ODE {
         params: [ke, v],
         states: [central],
         outputs: [cp],
-        routes: [
-            infusion(iv) -> central,
-        ],
+
         diffeq: |x, _t, dx| {
-            dx[central] = -ke * x[central];
+            dx[central] = infusion[iv] - ke * x[central];
         },
         out: |x, _t, y| {
             y[cp] = x[central] / v;
@@ -116,15 +114,13 @@ fn numeric_label_macro_ode() -> equation::ODE {
         name: "numeric_label_one_cpt",
         params: [ke, v],
         states: [central],
-        outputs: [outeq_1],
-        routes: [
-            infusion(input_1) -> central,
-        ],
+        outputs: [1],
+
         diffeq: |x, _t, dx| {
-            dx[central] = -ke * x[central];
+            dx[central] = infusion[1] - ke * x[central];
         },
         out: |x, _t, y| {
-            y[outeq_1] = x[central] / v;
+            y[1] = x[central] / v;
         },
     }
 }
@@ -150,9 +146,9 @@ fn numeric_label_handwritten_ode() -> equation::ODE {
         equation::metadata::new("numeric_label_one_cpt")
             .parameters(["ke", "v"])
             .states(["central"])
-            .outputs(["outeq_1"])
+            .outputs(["1"])
             .route(
-                equation::Route::infusion("input_1")
+                equation::Route::infusion("1")
                     .to_state("central")
                     .inject_input_to_destination(),
             ),
@@ -166,20 +162,15 @@ fn shared_input_macro_ode() -> equation::ODE {
         params: [ka, ke, v, tlag, f_oral],
         states: [depot, central],
         outputs: [cp],
-        routes: [
-            bolus(oral) -> depot,
-            infusion(iv) -> central,
-        ],
+
         diffeq: |x, _t, dx| {
-            dx[depot] = -ka * x[depot];
-            dx[central] = ka * x[depot] - ke * x[central];
+            dx[depot] = bolus[oral] * (f_oral) - ka * x[depot];
+            dx[central] = infusion[iv] + ka * x[depot] - ke * x[central];
         },
         lag: |_t| {
             lag! { oral => tlag }
         },
-        fa: |_t| {
-            fa! { oral => f_oral }
-        },
+
         out: |x, _t, y| {
             y[cp] = x[central] / v;
         },
@@ -235,15 +226,12 @@ fn shared_label_macro_ode() -> equation::ODE {
         params: [ke, v, tlag],
         states: [central],
         outputs: [cp],
-        routes: [
-            bolus(input_1) -> central,
-            infusion(input_1) -> central,
-        ],
+
         diffeq: |x, _t, dx| {
-            dx[central] = -ke * x[central];
+            dx[central] = bolus[1] + infusion[1] - ke * x[central];
         },
         lag: |_t| {
-            lag! { input_1 => tlag }
+            lag! { 1 => tlag }
         },
         out: |x, _t, y| {
             y[cp] = x[central] / v;
@@ -277,11 +265,11 @@ fn shared_label_handwritten_ode() -> equation::ODE {
             .states(["central"])
             .outputs(["cp"])
             .routes([
-                equation::Route::bolus("input_1")
+                equation::Route::bolus("1")
                     .to_state("central")
                     .with_lag()
                     .inject_input_to_destination(),
-                equation::Route::infusion("input_1")
+                equation::Route::infusion("1")
                     .to_state("central")
                     .inject_input_to_destination(),
             ]),
@@ -294,22 +282,18 @@ fn numeric_route_property_macro_ode() -> equation::ODE {
         name: "numeric_route_property_one_cpt",
         params: [ka, ke, v, tlag, f_oral],
         states: [depot, central],
-        outputs: [outeq_1],
-        routes: [
-            bolus(input_1) -> depot,
-        ],
+        outputs: [1],
+
         diffeq: |x, _t, dx| {
-            dx[depot] = -ka * x[depot];
+            dx[depot] = bolus[1] * (f_oral) - ka * x[depot];
             dx[central] = ka * x[depot] - ke * x[central];
         },
         lag: |_t| {
-            lag! { input_1 => tlag }
+            lag! { 1 => tlag }
         },
-        fa: |_t| {
-            fa! { input_1 => f_oral }
-        },
+
         out: |x, _t, y| {
-            y[outeq_1] = x[central] / v;
+            y[1] = x[central] / v;
         },
     }
 }
@@ -342,9 +326,9 @@ fn numeric_route_property_handwritten_ode() -> equation::ODE {
         equation::metadata::new("numeric_route_property_one_cpt")
             .parameters(["ka", "ke", "v", "tlag", "f_oral"])
             .states(["depot", "central"])
-            .outputs(["outeq_1"])
+            .outputs(["1"])
             .route(
-                equation::Route::bolus("input_1")
+                equation::Route::bolus("1")
                     .to_state("depot")
                     .with_lag()
                     .with_bioavailability()
@@ -359,17 +343,15 @@ fn mixed_output_labels_macro_ode() -> equation::ODE {
         name: "mixed_output_labels_one_cpt",
         params: [ke, v],
         states: [central],
-        outputs: [cp, outeq_0, outeq_1],
-        routes: [
-            infusion(iv) -> central,
-        ],
+        outputs: [cp, 0, 1],
+
         diffeq: |x, _t, dx| {
-            dx[central] = -ke * x[central];
+            dx[central] = infusion[iv] - ke * x[central];
         },
         out: |x, _t, y| {
             y[cp] = x[central] / v;
-            y[outeq_0] = 2.0 * x[central] / v;
-            y[outeq_1] = 3.0 * x[central] / v;
+            y[0] = 2.0 * x[central] / v;
+            y[1] = 3.0 * x[central] / v;
         },
     }
 }
@@ -397,7 +379,7 @@ fn mixed_output_labels_handwritten_ode() -> equation::ODE {
         equation::metadata::new("mixed_output_labels_one_cpt")
             .parameters(["ke", "v"])
             .states(["central"])
-            .outputs(["cp", "outeq_0", "outeq_1"])
+            .outputs(["cp", "0", "1"])
             .route(
                 equation::Route::infusion("iv")
                     .to_state("central")
@@ -414,12 +396,10 @@ fn covariate_macro_ode() -> equation::ODE {
         covariates: [wt],
         states: [gut, central],
         outputs: [cp],
-        routes: [
-            bolus(oral) -> gut,
-        ],
+
         diffeq: |x, _t, dx| {
             let scaled_ke = ke * (wt / 70.0);
-            dx[gut] = -ka * x[gut];
+            dx[gut] = bolus[oral] - ka * x[gut];
             dx[central] = ka * x[gut] - scaled_ke * x[central];
         },
         out: |x, _t, y| {
@@ -463,6 +443,31 @@ fn covariate_handwritten_ode() -> equation::ODE {
     .expect("handwritten covariate metadata should validate")
 }
 
+fn assert_metadata_shape(left: &equation::ODE, right: &equation::ODE) {
+    let left = left.metadata().unwrap();
+    let right = right.metadata().unwrap();
+    assert_eq!(left.name(), right.name());
+    assert_eq!(left.parameters(), right.parameters());
+    assert_eq!(left.covariates(), right.covariates());
+    assert_eq!(left.states(), right.states());
+    assert_eq!(left.outputs(), right.outputs());
+    assert_eq!(left.route_input_count(), right.route_input_count());
+    assert_eq!(left.routes().len(), right.routes().len());
+    for (left, right) in left.routes().iter().zip(right.routes()) {
+        assert_eq!(left.name(), right.name());
+        assert_eq!(left.kind(), right.kind());
+        assert_eq!(left.input_index(), right.input_index());
+        assert_eq!(left.destination_index(), right.destination_index());
+        assert_eq!(left.has_lag(), right.has_lag());
+        // RHS scales live in the macro's derivative, not a route-fa callback.
+        assert!(!left.has_bioavailability());
+        assert_eq!(
+            left.input_policy(),
+            Some(equation::RouteInputPolicy::ExplicitInputVector)
+        );
+    }
+}
+
 fn assert_prediction_match(left: &[f64], right: &[f64]) {
     assert_eq!(left.len(), right.len());
     for (left, right) in left.iter().zip(right.iter()) {
@@ -481,18 +486,18 @@ fn macro_injected_lowering_matches_handwritten_metadata_and_predictions() {
         .metadata()
         .expect("macro injected model should carry metadata");
 
-    assert_eq!(macro_ode.metadata(), handwritten_ode.metadata());
+    assert_metadata_shape(&macro_ode, &handwritten_ode);
     assert!(macro_metadata.route("iv").is_some());
     assert!(macro_metadata.output("cp").is_some());
     assert_eq!(macro_ode.state_index("central"), Some(0));
 
     let macro_predictions = macro_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("macro injected model should simulate")
         .flat_predictions()
         .to_vec();
     let handwritten_predictions = handwritten_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("handwritten injected model should simulate")
         .flat_predictions()
         .to_vec();
@@ -511,18 +516,18 @@ fn macro_numeric_labels_lower_to_dense_slots() {
         .metadata()
         .expect("macro numeric-label model should carry metadata");
 
-    assert_eq!(macro_ode.metadata(), handwritten_ode.metadata());
-    assert!(macro_metadata.route("input_1").is_some());
-    assert!(macro_metadata.output("outeq_1").is_some());
+    assert_metadata_shape(&macro_ode, &handwritten_ode);
+    assert!(macro_metadata.route("1").is_some());
+    assert!(macro_metadata.output("1").is_some());
     assert_eq!(macro_ode.state_index("central"), Some(0));
 
     let macro_predictions = macro_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("macro numeric-label model should simulate")
         .flat_predictions()
         .to_vec();
     let handwritten_predictions = handwritten_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("handwritten numeric-label model should simulate")
         .flat_predictions()
         .to_vec();
@@ -550,7 +555,7 @@ fn macro_shared_input_lowering_matches_handwritten_metadata_and_predictions() {
         .metadata()
         .expect("macro shared-input model should carry metadata");
 
-    assert_eq!(macro_ode.metadata(), handwritten_ode.metadata());
+    assert_metadata_shape(&macro_ode, &handwritten_ode);
     assert!(macro_metadata.route("oral").is_some());
     assert!(macro_metadata.route("iv").is_some());
     assert!(macro_metadata.output("cp").is_some());
@@ -558,12 +563,12 @@ fn macro_shared_input_lowering_matches_handwritten_metadata_and_predictions() {
     assert_eq!(macro_ode.state_index("central"), Some(1));
 
     let macro_predictions = macro_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("macro shared-input model should simulate")
         .flat_predictions()
         .to_vec();
     let handwritten_predictions = handwritten_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("handwritten shared-input model should simulate")
         .flat_predictions()
         .to_vec();
@@ -583,18 +588,18 @@ fn macro_shared_label_lowering_matches_handwritten_metadata_and_predictions() {
         .metadata()
         .expect("macro shared-label model should carry metadata");
 
-    assert_eq!(macro_ode.metadata(), handwritten_ode.metadata());
-    assert!(macro_metadata.route("input_1").is_some());
+    assert_metadata_shape(&macro_ode, &handwritten_ode);
+    assert!(macro_metadata.route("1").is_some());
     assert!(macro_metadata.output("cp").is_some());
     assert_eq!(macro_ode.state_index("central"), Some(0));
 
     let macro_predictions = macro_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("macro shared-label model should simulate")
         .flat_predictions()
         .to_vec();
     let handwritten_predictions = handwritten_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("handwritten shared-label model should simulate")
         .flat_predictions()
         .to_vec();
@@ -618,18 +623,18 @@ fn macro_mixed_output_labels_lower_to_dense_slots() {
         .metadata()
         .expect("macro mixed-output model should carry metadata");
 
-    assert_eq!(macro_ode.metadata(), handwritten_ode.metadata());
+    assert_metadata_shape(&macro_ode, &handwritten_ode);
     assert!(macro_metadata.output("cp").is_some());
-    assert!(macro_metadata.output("outeq_0").is_some());
-    assert!(macro_metadata.output("outeq_1").is_some());
+    assert!(macro_metadata.output("0").is_some());
+    assert!(macro_metadata.output("1").is_some());
 
     let macro_predictions = macro_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("macro mixed-output model should simulate")
         .flat_predictions()
         .to_vec();
     let handwritten_predictions = handwritten_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("handwritten mixed-output model should simulate")
         .flat_predictions()
         .to_vec();
@@ -657,19 +662,19 @@ fn macro_numeric_route_properties_lower_to_dense_slots() {
         .metadata()
         .expect("macro numeric route-property model should carry metadata");
 
-    assert_eq!(macro_ode.metadata(), handwritten_ode.metadata());
-    assert!(macro_metadata.route("input_1").is_some());
-    assert!(macro_metadata.output("outeq_1").is_some());
+    assert_metadata_shape(&macro_ode, &handwritten_ode);
+    assert!(macro_metadata.route("1").is_some());
+    assert!(macro_metadata.output("1").is_some());
     assert_eq!(macro_ode.state_index("depot"), Some(0));
     assert_eq!(macro_ode.state_index("central"), Some(1));
 
     let macro_predictions = macro_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("macro numeric route-property model should simulate")
         .flat_predictions()
         .to_vec();
     let handwritten_predictions = handwritten_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("handwritten numeric route-property model should simulate")
         .flat_predictions()
         .to_vec();
@@ -691,12 +696,12 @@ fn macro_named_labels_resolve_from_pmetrics_ingestion() {
         .expect("valid named parameters");
 
     let pmetrics_predictions = macro_ode
-        .estimate_predictions(subject, &support_point)
+        .predict(subject, &support_point)
         .expect("macro named-label model should simulate")
         .flat_predictions()
         .to_vec();
     let manual_predictions = macro_ode
-        .estimate_predictions(&subject_for_route("iv", "cp"), &support_point)
+        .predict(&subject_for_route("iv", "cp"), &support_point)
         .expect("macro internal-index model should simulate")
         .flat_predictions()
         .to_vec();
@@ -718,12 +723,12 @@ fn macro_numeric_labels_resolve_from_pmetrics_ingestion() {
         .expect("valid named parameters");
 
     let pmetrics_predictions = macro_ode
-        .estimate_predictions(subject, &support_point)
+        .predict(subject, &support_point)
         .expect("macro numeric-label model should simulate")
         .flat_predictions()
         .to_vec();
     let manual_predictions = macro_ode
-        .estimate_predictions(&subject_for_route("1", "1"), &support_point)
+        .predict(&subject_for_route("1", "1"), &support_point)
         .expect("macro internal-index numeric-label model should simulate")
         .flat_predictions()
         .to_vec();
@@ -743,7 +748,7 @@ fn macro_covariate_lowering_matches_handwritten_metadata_and_predictions() {
         .metadata()
         .expect("macro covariate model should carry metadata");
 
-    assert_eq!(macro_ode.metadata(), handwritten_ode.metadata());
+    assert_metadata_shape(&macro_ode, &handwritten_ode);
     assert_eq!(macro_metadata.covariates().len(), 1);
     assert!(macro_metadata.route("oral").is_some());
     assert!(macro_metadata.output("cp").is_some());
@@ -751,12 +756,12 @@ fn macro_covariate_lowering_matches_handwritten_metadata_and_predictions() {
     assert_eq!(macro_ode.state_index("central"), Some(1));
 
     let macro_predictions = macro_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("macro covariate model should simulate")
         .flat_predictions()
         .to_vec();
     let handwritten_predictions = handwritten_ode
-        .estimate_predictions(&subject, &support_point)
+        .predict(&subject, &support_point)
         .expect("handwritten covariate model should simulate")
         .flat_predictions()
         .to_vec();
