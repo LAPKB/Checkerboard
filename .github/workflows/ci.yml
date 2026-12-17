@@ -375,7 +375,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: LAPKB/Launcher
-          ref: 0c664d0b77d3237e6a29df00edbdf3831cc522f2
+          ref: 693a4723cb7513c33485cf55f43e1f06232b3287
           ssh-key: ${{ secrets.LAPKB_SDK_READ_KEY }}
           persist-credentials: false
           path: .windows-broker
